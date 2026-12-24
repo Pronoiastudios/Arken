@@ -4,6 +4,8 @@
 
 Arken is a terminal agent harness for Linux written in Go, with direct tools, durable sessions and a local search backend. It has a single provider integration through OpenRouter and a deliberately small core. Arken started because I felt that the harnesses I used were often getting in the way of what I wanted to use my agent for, by providing instructions about behaviour and methodologies that fought me for the model's attention.
 
+![Arken’s entry screen with New selected beside Resume and Quit](docs/screenshots/entry.png)
+
 Eventually, this gave Arken its conceptual basis. Simply put, Arken does not claim to have any idea what tasks you want to use an agent for, and makes few assumptions about how you want a model to behave or how you want it to communicate with you. Arken is a harness that tries its best to shut up. It says very little, and what little it says it tries not to repeat, while still trying to provide a proper environment for an agent to operate in. This was a surprisingly difficult thing to do. Language—the thing AI generates and understands, the territory the user shares with their agent—is something of a tricky thing. [Here's what Arken says to the model and how often it says it.](docs/INSTRUCTIONS.md)
 
 What resulted from this was a harness that, for better or worse, is as efficient as the agent you pick, or thereabouts. Arken makes no claims about improving a model's behaviour, nor is it particularly interested in doing so. What it can safely claim is that it affords you a more naked relationship with the model, leaving you considerably more responsible for establishing what you want from it.
@@ -14,6 +16,10 @@ As models improve, telling them what you want is increasingly more useful than h
 
 Use your prompts to align the model with the task you want it to perform. Press `Tab` for Discuss mode if you want the relative safety of disabling tools that can modify files or execute commands (particularly useful with models whose eagerness to code would have them generate seven Python scripts in response to a "hi"). Alternatively, you can have Arken append a text file containing instructions (your global `AGENTS.md`, for example) to its system message. Those instructions become part of what the harness itself says to the model. See [how to add or swap instruction files](docs/USAGE.md#additional-instructions), [Discuss mode](docs/USAGE.md#discuss-mode) and [tool permissions](docs/USAGE.md#permissions).
 
+![A conversation in Discuss mode about whether Mara misses her train on purpose, with two chapter files read along the way](docs/screenshots/transcript.png)
+
+*The conversation and tool calls in these screenshots were written for the example.*
+
 The lack of features Arken sports is either due to the considerations above or because I never used them, never felt the need to try them, or never managed to convince myself that they needed to be part of a harness. [A few ramblings on what I left out.](docs/RAMBLINGS.md)
 
 Overall, these design decisions make Arken a fairly opinionated program, based pretty much solely on my opinions on these subjects. This makes Arken something that, by its nature, isn't for everyone and doesn't try to cater to the lowest common denominator. Hopefully, people other than me will find a use for it. Codex is still my default harness; however, I've been driving Arken pretty much daily this past month, testing it, tuning it up and fixing whatever mistakes I find. As far as the TUI goes, it is the focused and pleasant environment I wanted.
@@ -23,6 +29,8 @@ I'm not a programmer. Arken was 100% vibed into existence, and I'm not, nor have
 ## A few things Arken does
 
 **Branching.** Press `Ctrl+B` to go back to an earlier point in the conversation and pursue the digression. If anything came of it, press `s` in the branch picker before jumping back to the original branch. Arken will bring along a summary of what you found. Both branches remain available. Your files, however, are in whatever state you left them in. Only the conversation branches.
+
+![The branch picker with “Did she actually pick it up?” selected and the summary option on](docs/screenshots/branch-picker.png)
 
 **Compaction.** When the conversation gets too long, Arken asks the current model to [summarise the older exchanges](docs/INSTRUCTIONS.md#what-happens-during-compaction) and keeps the recent ones verbatim. The originals stay on disk. You can still go back and branch from a message the model can no longer see.
 
