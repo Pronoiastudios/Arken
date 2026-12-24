@@ -1,0 +1,17 @@
+config.toml
+/sessions
+memory/notes.md
+models-cache.json
+/harness
+*.tmp
+
+/arken
+
+/webcache
+
+# Disposable development output
+__pycache__/
+*.py[cod]
+*.test
+
+/packaging/key-service/arken-key-service

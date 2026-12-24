@@ -1,0 +1,156 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestContextMetadataAcceptsStringPricingAndCachesPerModel(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[
+			{"id":"model/a","context_length":100000,"pricing":{"prompt":"0.000001","completion":"0.000002"}},
+			{"id":"model/b","context_length":200000,"pricing":{"prompt":"0.000003","completion":"0.000004"}}
+		]}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	ag, _, _ := testAgent(t, srv)
+	if got := ag.contextWindow(context.Background(), "model/a"); got != 100000 {
+		t.Fatalf("model/a context = %d, want 100000", got)
+	}
+	if got := ag.contextWindow(context.Background(), "model/b"); got != 200000 {
+		t.Fatalf("model/b context = %d, want 200000", got)
+	}
+	if got := ag.contextWindow(context.Background(), "model/a"); got != 100000 {
+		t.Fatalf("model/a cache was overwritten by model/b: %d", got)
+	}
+	if got := requests.Load(); got != 2 {
+		t.Fatalf("metadata requests = %d, want one per model", got)
+	}
+}
+
+func TestModelCatalogCachesPickerCapabilitiesAndReasoning(t *testing.T) {
+	var authorization string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		authorization = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[
+			{"id":"openai/gpt-5.6-luna","name":"OpenAI: GPT-5.6 Luna","context_length":1050000,
+			 "pricing":{"prompt":"0.0000002","completion":"0.0000012"},
+			 "supported_parameters":["reasoning","tools"],
+			 "architecture":{"input_modalities":["image","text"]},
+			 "reasoning":{"supported_efforts":["high","medium","low"],"default_effort":"medium","default_enabled":true,"mandatory":false}},
+			{"id":"community/free:free","name":"Free","context_length":131072,
+			 "pricing":{"prompt":"0","completion":"0","request":"0"},
+			 "supported_parameters":["tools"],"architecture":{"input_modalities":["text"]}}
+		]}`))
+	}))
+
+	ag, _, _ := testAgent(t, srv)
+	cachePath := filepath.Join(t.TempDir(), "models-cache.json")
+	ag.SetModelsCachePath(cachePath)
+	models, err := ag.ModelCatalog(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if authorization != "Bearer test-key" {
+		t.Fatalf("catalog authorization = %q", authorization)
+	}
+	if len(models) != 2 || models[0].ReasoningEffort() != "medium" || !models[0].Supports("tools") || !models[0].Accepts("image") {
+		t.Fatalf("Luna catalogue metadata lost: %+v", models)
+	}
+	if !models[1].IsFree() {
+		t.Fatalf("zero-priced model was not marked free: %+v", models[1])
+	}
+	if info, ok := ag.CachedModelInfo("openai/gpt-5.6-luna"); !ok || info.ReasoningEffort() != "medium" {
+		t.Fatalf("cached Luna reasoning metadata = %+v ok=%v", info, ok)
+	}
+	stat, err := os.Stat(cachePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stat.Mode().Perm() != 0o600 {
+		t.Fatalf("catalog cache mode = %v", stat.Mode().Perm())
+	}
+
+	cache := readWindowCacheFile(cachePath)
+	cache.CatalogFetchedAt = time.Now().Add(-2 * catalogCacheTTL)
+	if err := writeWindowCacheFile(cachePath, cache); err != nil {
+		t.Fatal(err)
+	}
+	srv.Close()
+	cached, err := ag.ModelCatalog(context.Background())
+	if err == nil || len(cached) != 2 || !strings.Contains(err.Error(), "showing cached models") {
+		t.Fatalf("offline catalogue fallback = %d models, err=%v", len(cached), err)
+	}
+}
+
+func TestReasoningEffortFallbacksTellTheTruth(t *testing.T) {
+	if got := (ModelInfo{}).ReasoningEffort(); got != "auto" {
+		t.Fatalf("missing model reasoning = %q", got)
+	}
+	if got := (ModelInfo{Reasoning: &ReasoningInfo{DefaultEffort: "medium"}}).ReasoningEffort(); got != "medium" {
+		t.Fatalf("model with an omitted default_enabled value = %q", got)
+	}
+	disabled := ModelInfo{Reasoning: &ReasoningInfo{DefaultEffort: "medium", DefaultEnabledSet: true}}
+	if got := disabled.ReasoningEffort(); got != "none" {
+		t.Fatalf("explicitly disabled model reasoning = %q", got)
+	}
+}
+
+func TestHasActionableReasoningMatchesPickerRefusal(t *testing.T) {
+	cases := []struct {
+		name string
+		info ModelInfo
+		want bool
+	}{
+		{"multi-level", ModelInfo{SupportedParameters: []string{"reasoning"}, Reasoning: &ReasoningInfo{SupportedEfforts: []string{"high", "low"}, DefaultEnabled: true}}, true},
+		{"single-level", ModelInfo{SupportedParameters: []string{"reasoning"}, Reasoning: &ReasoningInfo{SupportedEfforts: []string{"high"}}}, true},
+		{"off-only", ModelInfo{SupportedParameters: []string{"reasoning"}, Reasoning: &ReasoningInfo{DefaultEnabled: true}}, true},
+		{"no supported parameter", ModelInfo{Reasoning: &ReasoningInfo{SupportedEfforts: []string{"high"}}}, false},
+		{"nil reasoning", ModelInfo{SupportedParameters: []string{"reasoning"}}, false},
+		{"empty levels with disable control", ModelInfo{SupportedParameters: []string{"reasoning"}, Reasoning: &ReasoningInfo{}}, true},
+	}
+	for _, tc := range cases {
+		if got := tc.info.HasActionableReasoning(); got != tc.want {
+			t.Fatalf("%s: HasActionableReasoning = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestDiskContextCacheKeepsMultipleModelsAndReadsLegacyShape(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "models.json")
+	if err := writeWindowCache(path, "model/a", 100000); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeWindowCache(path, "model/b", 200000); err != nil {
+		t.Fatal(err)
+	}
+	caches := readWindowCaches(path)
+	if caches["model/a"].ContextLength != 100000 || caches["model/b"].ContextLength != 200000 {
+		t.Fatalf("multi-model disk cache lost an entry: %+v", caches)
+	}
+	if got := loadContextWindow(context.Background(), "http://not-needed.invalid", "model/a", path); got != 100000 {
+		t.Fatalf("fresh model/a disk cache = %d", got)
+	}
+
+	legacyPath := filepath.Join(t.TempDir(), "legacy.json")
+	b, _ := json.Marshal(windowCache{Model: "old/model", ContextLength: 64000, FetchedAt: time.Now().UTC()})
+	if err := os.WriteFile(legacyPath, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := loadContextWindow(context.Background(), "http://not-needed.invalid", "old/model", legacyPath); got != 64000 {
+		t.Fatalf("legacy disk cache no longer reads: %d", got)
+	}
+}

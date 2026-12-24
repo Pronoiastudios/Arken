@@ -1,0 +1,12 @@
+[Unit]
+Description=Arken OpenRouter credential socket
+
+[Socket]
+ListenStream=/run/arken-key/provider.sock
+SocketUser=@DESKTOP_UID@
+SocketMode=0600
+DirectoryMode=0755
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

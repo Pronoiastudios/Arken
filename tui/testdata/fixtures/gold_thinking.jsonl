@@ -1,0 +1,7 @@
+{"type":"session","version":1,"id":"gold0000","timestamp":"2026-08-27T12:00:00Z","cwd":"/home/example/work","title":"Thinking fixture"}
+{"type":"message","id":"t1","parentId":"","timestamp":"2026-08-27T12:00:01Z","message":{"role":"user","text":"Add a `--watch` flag, and keep the quiet path."}}
+{"type":"message","id":"t2","parentId":"t1","timestamp":"2026-08-27T12:00:02Z","message":{"role":"assistant","text":"The flags are defined in one block."},"rawResponse":{"reasoning":"The flags live in *main.go*:\n\n```go\nflag.Bool(\"watch\", ...)\nflag.Bool(\"quiet\", ...)\n```\n\n`--quiet` wins when both are set."}}
+{"type":"message","id":"t3","parentId":"t2","timestamp":"2026-08-27T12:00:03Z","message":{"role":"assistant","text":"Reading the flag block.","toolCalls":[{"id":"tc1","name":"bash","arguments":{"command":"cd /tmp && python3 - <<'EOF'\n# Generate XMLs\nimport os"}}]}}
+{"type":"message","id":"t4","parentId":"t3","timestamp":"2026-08-27T12:00:04Z","message":{"role":"toolResult","toolCallId":"tc1","text":"flags registered","isError":false}}
+{"type":"message","id":"t5","parentId":"t4","timestamp":"2026-08-27T12:00:05Z","message":{"role":"assistant","text":"Both flags are in.\n\n```go\nif *quiet {\n\treturn\n}\n```\n\n> `--quiet` wins when both are set.\n\n# Done"},"rawResponse":{"reasoning":"\n\nBoth flags landed in the same block.\n\n"}}
+{"type":"leaf","id":"leaf1","parentId":"t5","timestamp":"2026-08-27T12:00:06Z","targetId":"t5"}

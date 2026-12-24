@@ -1,0 +1,243 @@
+# Overlay for a local SearXNG instance, merged by scripts/configure_searxng.py.
+# Disabled engines remain available when explicitly selected by name.
+use_default_settings:
+  engines:
+    keep_only:
+      - google
+      - brave
+      - duckduckgo
+      - yandex
+      - stackoverflow
+      - github
+      - hackernews
+      - yahoo
+      - mwmbl
+      - bing news
+      - wikisource
+      - wikiquote
+      - encyclosearch
+      - internet archive
+      - semantic scholar
+      - google scholar
+      - crossref
+      - openalex
+      - arxiv
+      - europepmc
+      - openlibrary
+      - bing images
+      - wikicommons.images
+      - openverse
+      - artic
+      - flickr
+      - zenodo
+      - photon
+      - apple maps
+      - youtube
+      - dailymotion
+      - soundcloud
+      - wiktionary
+      - wikicommons.files
+      - wikicommons.audio
+      - wikicommons.videos
+      - unsplash
+      - bandcamp
+
+server:
+  bind_address: 127.0.0.1
+  limiter: false
+  public_instance: false
+
+# This localhost instance has no public limiter and needs no Valkey service.
+valkey:
+  url: false
+redis:
+  url: false
+
+search:
+  formats: [html, json]
+  autocomplete: ""
+  favicon_resolver: ""
+  default_lang: en
+
+outgoing:
+  # SearXNG's upstream threads outlive a disconnected client. Bound their
+  # cleanup generously; this is not an Arken turn/download deadline.
+  request_timeout: 120.0
+  max_request_timeout: 300.0
+  pool_connections: 24
+  enable_http2: true
+
+categories_as_tabs:
+  general:
+  it:
+  repos:
+  science:
+  news:
+  books:
+  texts:
+  reference:
+  images:
+  art:
+  files:
+  map:
+  videos:
+  music:
+  dictionaries:
+
+engines:
+  - name: yahoo
+    disabled: false
+    timeout: 120.0
+  - name: mwmbl
+    # Useful independent index, but repeated timeouts held up other hits.
+    disabled: true
+    timeout: 120.0
+  - name: google
+    disabled: true
+    timeout: 120.0
+  - name: brave
+    disabled: false
+    timeout: 120.0
+  - name: duckduckgo
+    disabled: true
+    timeout: 120.0
+  - name: yandex
+    # Slower than Yahoo, but keeps the general category working when
+    # Brave suspends the instance for rate limiting.
+    disabled: false
+    timeout: 120.0
+  - name: stackoverflow
+    disabled: false
+    api_sort: relevance
+    timeout: 120.0
+  - name: github
+    disabled: false
+    timeout: 120.0
+  - name: hackernews
+    disabled: true
+    categories: [news]
+    timeout: 120.0
+  - name: bing news
+    disabled: false
+    enable_http3: false
+    timeout: 120.0
+  - name: wikisource
+    disabled: false
+    categories: [texts]
+    timeout: 120.0
+  - name: wikiquote
+    disabled: false
+    categories: [texts]
+    timeout: 120.0
+  - name: encyclosearch
+    disabled: false
+    categories: [reference]
+    timeout: 120.0
+  - name: semantic scholar
+    disabled: false
+    timeout: 120.0
+  - name: google scholar
+    disabled: false
+    timeout: 120.0
+  - name: crossref
+    disabled: false
+    timeout: 120.0
+  - name: openalex
+    disabled: false
+    timeout: 120.0
+  - name: arxiv
+    disabled: true
+    timeout: 120.0
+  - name: europepmc
+    disabled: true
+    timeout: 120.0
+  - name: openlibrary
+    disabled: true
+    categories: [books]
+    timeout: 120.0
+  - name: internet archive
+    engine: json_engine
+    shortcut: iatxt
+    disabled: false
+    categories: [books]
+    paging: true
+    search_url: "https://archive.org/advancedsearch.php?q=(title:({query})%20OR%20creator:({query}))%20AND%20mediatype:texts&fl[]=identifier&fl[]=title&fl[]=description&rows=10&page={pageno}&output=json"
+    results_query: response/docs
+    url_query: identifier
+    url_prefix: https://archive.org/details/
+    title_query: title
+    content_query: description
+    content_html_to_text: true
+    timeout: 120.0
+  - name: bing images
+    disabled: false
+    categories: [images]
+    timeout: 120.0
+  - name: wikicommons.images
+    disabled: false
+    categories: [images]
+    timeout: 120.0
+  - name: openverse
+    disabled: false
+    categories: [images]
+    timeout: 120.0
+  - name: artic
+    disabled: false
+    categories: [art]
+    timeout: 120.0
+  - name: flickr
+    disabled: false
+    categories: [art]
+    timeout: 120.0
+  - name: zenodo
+    engine: json_engine
+    shortcut: znd
+    paging: true
+    search_url: "https://zenodo.org/api/records?size=10&page={pageno}&q={query}"
+    results_query: hits/hits
+    url_query: links/self_html
+    title_query: metadata/title
+    content_query: metadata/description
+    content_html_to_text: true
+    disabled: false
+    categories: [files]
+    timeout: 120.0
+  - name: photon
+    disabled: false
+    categories: [map]
+    timeout: 120.0
+  - name: apple maps
+    disabled: false
+    categories: [map]
+    timeout: 120.0
+  - name: youtube
+    disabled: false
+    categories: [videos]
+    timeout: 120.0
+  - name: dailymotion
+    disabled: false
+    categories: [videos]
+    timeout: 120.0
+  - name: soundcloud
+    disabled: false
+    categories: [music]
+    timeout: 120.0
+  - name: wiktionary
+    disabled: false
+    categories: [dictionaries]
+    timeout: 120.0
+  - name: wikicommons.files
+    disabled: true
+    timeout: 120.0
+  - name: wikicommons.audio
+    disabled: true
+    timeout: 120.0
+  - name: wikicommons.videos
+    disabled: true
+    timeout: 120.0
+  - name: unsplash
+    disabled: true
+    timeout: 120.0
+  - name: bandcamp
+    disabled: true
+    timeout: 120.0

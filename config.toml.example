@@ -1,0 +1,150 @@
+# Arken configuration
+# Run ./arken --paths to locate the config directory. Copy this file there
+# as config.toml for a new installation. Edit existing settings in place.
+# Lines beginning with # are comments. Restart Arken after editing the file.
+# Put all global settings before the first [models."..."] heading.
+
+# Model and credentials
+
+# Required even when using the model picker. This example uses a router.
+# Replace it with an exact OpenRouter model ID to choose a specific model.
+default_model = "openrouter/free"
+
+# Before saving a key, set protected_paths below. The list starts empty.
+# Local tools can read unprotected files without asking, even in Discuss.
+# Use absolute paths, including your actual Arken config directory. Replace
+# these examples and remove the leading #. Protection stays on under YOLO.
+# protected_paths = ["/home/example/.config/arken", "/home/example/vault"]
+
+# On first interactive use Arken can prompt for a key and save it here.
+# A nonempty api_key takes precedence over OPENROUTER_API_KEY. To keep the
+# key out of this file, export that variable instead. :key saves a replacement.
+# Never share a config file containing a key.
+# api_key = ""
+
+# Optional Linux credential service. Install it first (docs/CREDENTIAL-SERVICE.md).
+# Use an absolute socket path, remove api_key and unset OPENROUTER_API_KEY.
+# This mode requires the default OpenRouter endpoint.
+# credential_socket = "/run/arken-key/provider.sock"
+
+# The provider receives requests and credentials. Only change this endpoint
+# if you intend to send them to a different server you trust.
+# base_url = "https://openrouter.ai/api/v1"
+
+# Leave temperature out here and in the model table for automatic behavior.
+# Arken then omits it from chat and summary requests. A low override can
+# cause repetition on some models. An explicit temperature must be a number
+# from 0 to 2. Zero is an override. The string "auto" is invalid.
+
+# Conversations and permissions
+
+# Optional text appended to the built-in system message on startup.
+# Any filename works. Use an absolute path or ~/ and restart after edits.
+# A missing, unreadable or empty file stops startup. In the terminal,
+# :instructions can change the selection for an individual conversation.
+# instructions_file = "~/my-instructions.md"
+
+# Set true to block Bash, Edit and Write in new interactive conversations.
+# Tab toggles Discuss while idle. Resume restores the saved branch mode.
+# Piped input always uses Discuss and also blocks web fetches.
+# Legacy name: start_in_research. If both are set, start_in_discuss wins.
+# start_in_discuss = false
+
+# Optional list of exact model IDs. Outside Discuss, a listed model can
+# start with YOLO enabled, skipping approval for ALL tools, including Bash
+# and web fetches. Leave this unset for normal approval prompts.
+# trusted_models = ["provider/model-you-trust"]
+
+# Arken estimates when to summarize older messages from the context window.
+# Omit or set to 0 for automatic timing. A positive token count can trigger
+# compaction earlier. It cannot raise the model's calculated threshold.
+# compact_at_tokens = 0
+
+# Terminal preferences
+
+# Initial folder picker only. Use an absolute path or ~/.
+# A missing or protected folder falls back to the launch directory.
+# New from a conversation starts in that conversation's folder.
+# default_working_directory = "~/Projects"
+
+# Reasoning display on opening a conversation: "unfolded", "folded" or
+# "hidden". Use :reason to change visibility without changing model effort.
+thinking_display = "unfolded"
+
+# Show "compact" headers or "expanded" output. Click an arrow to toggle a block.
+tool_output_display = "compact"
+
+# "bottom" follows the completed reply. "preserve" keeps your place if
+# you scrolled up and otherwise continues following the reply.
+completion_scroll = "bottom"
+
+# Linux desktop alerts require notify-send and a notification service.
+# Completion and failure alerts need terminal focus reporting. Possible
+# repetition can trigger an alert even while focused. Set false to disable.
+desktop_notifications = true
+
+# Web search (see docs/SEARXNG.md for installation and checks)
+
+# Base URL only. Arken adds /search and /config. Enable JSON in SearXNG.
+# This example assumes a local service on port 8888. An empty or omitted URL
+# falls back to SEARXNG_URL. Without either, search and discovery are unavailable.
+# Fetching a known public URL works independently of search.
+searxng_url = "http://127.0.0.1:8888"
+
+# Leave empty for Docker or a service you manage yourself. To let Arken
+# start a local systemd unit on demand, use its name, e.g. "searxng.service".
+# Arken tries to stop the unit on exit if it started it.
+searxng_service = ""
+
+# One to five comma-separated categories, using names from your instance.
+# A search can specify other categories or select engines directly.
+web_search_categories = "general"
+
+# Seconds per SearXNG HTTP request, 0 to 86400. Zero means no overall
+# request deadline. A retry gets its own budget. Engine timeouts are separate.
+# web_search_timeout_seconds = 0
+
+# Web fetches and PDFs
+
+# Keep false to block fetches to loopback and private network addresses,
+# including redirects. This does not block the configured SearXNG service.
+# Setting true also permits requests to other services on your local network.
+web_fetch_private = false
+
+# User-Agent for SearXNG and page requests. Empty uses a browser-style value.
+# web_user_agent = ""
+
+# Seconds per download, 0 to 86400. Zero means no overall download deadline.
+# Connection limits still apply. PDF extraction has its own timer below.
+# web_fetch_timeout_seconds = 0
+
+# Default text length for a page or extracted PDF, 4096 to 4194304 characters.
+# A single fetch can request a shorter or longer result with max_chars
+# (1024 to 524288). Larger results use more conversation context.
+web_fetch_max_chars = 131072
+
+# Bytes to read for ordinary text or HTML, 65536 to 209715200. Arken marks
+# truncated pages. Images and explicit file saves have separate limits.
+web_fetch_max_bytes = 524288
+
+# Bytes per PDF, 1048576 to 1073741824. The default is 50 MiB. An explicit
+# save also has a 50 MiB ceiling. Arken saves complete PDFs in the disposable
+# web cache before extracting embedded text. There is no OCR. See docs/STORAGE.md.
+web_pdf_max_bytes = 52428800
+
+# Seconds for the isolated PDF parser, 1 to 3600. Omit or set to 0 for the
+# 300-second default. If extraction times out, the saved original remains.
+# web_pdf_parse_timeout_seconds = 300
+
+# Per-model preferences (keep these tables last)
+
+# Uncomment both lines below and replace the quoted ID with an exact model ID.
+# Use :effort to see supported choices. Accepted values are "default", "off",
+# "on", "none", "minimal", "low", "medium", "high", "xhigh" and "max".
+# Arken uses a preference only when cached model information supports it.
+# An explicit :effort choice overrides this setting until a model switch.
+# :effort default selects the provider default even if you set a level here.
+# A model-specific temperature overrides the global value. Omit both to
+# leave temperature to the provider.
+# [models."provider/model-id"]
+# reasoning_effort = "default"

@@ -1,0 +1,24 @@
+                                                                                
+    [38;2;111;105;95m─ compacted · earlier: added --watch, discussed precedence[m                  
+                                                                                
+  [38;5;252mI'll find where flags are defined[m[38;5;252m first.[m                                      
+                                                                                
+  [48;2;58;63;82m                                                                            [m  
+  [48;2;58;63;82m  [m[38;2;226;232;240;48;2;58;63;82mWhat about a --quiet flag too?[m[48;2;58;63;82m [m[48;2;58;63;82m                                           [m  
+  [48;2;58;63;82m                                                                            [m  
+                                                                                
+  [38;5;252mLet me check the current flag[m[38;5;252m block.[m                                          
+                                                                                
+  [38;2;111;105;95m▸ [m[38;2;158;206;106m✓[m [1;38;2;220;223;231mgrep[m  [38;2;170;162;148mmain.go flag.[m                                                       
+                                                                                
+  [38;5;252mBoth flags are in. --quiet wins when both are[m[38;5;252m set.[m                            
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+  [1;38;2;122;162;247m› [m[7;37m [m                                                                           
+                                                                                
+  [38;2;111;105;95m/home/example/work[m[38;2;111;105;95m · [m[1;38;2;26;27;38;48;2;255;244;79m*[m[1;38;2;255;133;200mox-alpha[m                                         [38;2;87;81;74m$0.00[m  

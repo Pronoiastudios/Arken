@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Arken
+Comment=Personal terminal assistant
+Exec=/bin/sh @ARKEN_LAUNCHER@ @ARKEN_BINARY@
+Icon=arken
+Terminal=false
+Categories=Utility;
+StartupNotify=false
+StartupWMClass=arken

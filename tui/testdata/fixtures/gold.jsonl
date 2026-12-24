@@ -1,0 +1,9 @@
+{"type":"session","version":1,"id":"gold0000","timestamp":"2026-08-27T12:00:00Z","cwd":"/home/example/work","title":"TUI fixture"}
+{"type":"message","id":"e1","parentId":"","timestamp":"2026-08-27T12:00:01Z","message":{"role":"user","text":"Let's add a --watch flag to the reader."}}
+{"type":"message","id":"e2","parentId":"e1","timestamp":"2026-08-27T12:00:02Z","message":{"role":"assistant","text":"I'll find where flags are defined first."}}
+{"type":"compaction","id":"e3","parentId":"e2","timestamp":"2026-08-27T12:00:03Z","summary":"earlier: added --watch, discussed precedence","firstKeptEntryId":"e2","tokensBefore":4215}
+{"type":"message","id":"e4","parentId":"e3","timestamp":"2026-08-27T12:00:04Z","message":{"role":"user","text":"What about a --quiet flag too?"}}
+{"type":"message","id":"e5","parentId":"e4","timestamp":"2026-08-27T12:00:05Z","message":{"role":"assistant","text":"Let me check the current flag block.","toolCalls":[{"id":"tc1","name":"grep","arguments":{"pattern":"flag.","path":"main.go"}}]}}
+{"type":"message","id":"e6","parentId":"e5","timestamp":"2026-08-27T12:00:06Z","message":{"role":"toolResult","toolCallId":"tc1","text":"main.go:14:  flag.Bool(\"watch\", ...)","isError":false}}
+{"type":"message","id":"e7","parentId":"e6","timestamp":"2026-08-27T12:00:07Z","message":{"role":"assistant","text":"Both flags are in. --quiet wins when both are set."}}
+{"type":"leaf","id":"leaf1","parentId":"e7","timestamp":"2026-08-27T12:00:08Z","targetId":"e7"}
