@@ -16,7 +16,7 @@ As models improve, telling them what you want is increasingly more useful than h
 
 Use your prompts to align the model with the task you want it to perform. Press `Tab` for Discuss mode if you want the relative safety of disabling tools that can modify files or execute commands (particularly useful with models whose eagerness to code would have them generate seven Python scripts in response to a "hi"). Alternatively, you can have Arken append a text file containing instructions (your global `AGENTS.md`, for example) to its system message. Those instructions become part of what the harness itself says to the model. See [how to add or swap instruction files](docs/USAGE.md#additional-instructions), [Discuss mode](docs/USAGE.md#discuss-mode) and [tool permissions](docs/USAGE.md#permissions).
 
-![A conversation in Discuss mode about whether Mara misses her train on purpose, with two chapter files read along the way](docs/screenshots/transcript.png)
+![A conversation in Discuss mode about whether Mara misses her train on purpose, with reads of three chapters and a timetable](docs/screenshots/transcript.png)
 
 *The conversation and tool calls in these screenshots were written for the example.*
 
