@@ -62,7 +62,7 @@ If you’ve read this far thinking you’d have done half of it differently, I�
 
 ## Acknowledgements
 
-I made Arken mostly using [Codex](https://github.com/openai/codex). 
+I made Arken mostly using [Codex](https://github.com/openai/codex).
 
 Inspiration from other harnesses as harnesses, besides the aforementioned Codex, came by standing on the shoulders of [Crush](https://github.com/charmbracelet/crush), [OpenCode](https://opencode.ai/), [Pi](https://pi.dev/) and [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness).
 
