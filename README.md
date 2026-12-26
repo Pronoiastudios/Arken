@@ -22,7 +22,7 @@ Use your prompts to align the model with the task you want it to perform. Press 
 
 The lack of features Arken sports is either due to the considerations above or because I never used them, never felt the need to try them, or never managed to convince myself that they needed to be part of a harness. [A few ramblings on what I left out.](docs/RAMBLINGS.md)
 
-Overall, these design decisions make Arken a fairly opinionated program, based pretty much solely on my opinions on these subjects. This makes Arken something that, by its nature, isn't for everyone and doesn't try to cater to the lowest common denominator. Hopefully, people other than me will find a use for it. Codex is still my default harness; however, I've been driving Arken pretty much daily this past month, testing it, tuning it up and fixing whatever mistakes I find. As far as the TUI goes, it is the focused and pleasant environment I wanted.
+Overall, these design decisions make Arken a fairly opinionated program, based pretty much solely on my opinions on these subjects. This makes Arken something that, by its nature, isn't for everyone. Hopefully, people other than me will find a use for it. Codex is still my default harness; however, I've been driving Arken pretty much daily this past month, testing it, tuning it up and fixing whatever mistakes I find. As far as the TUI goes, it is the focused and pleasant environment I wanted.
 
 I'm not a programmer. Arken was 100% vibed into existence, and I'm not, nor have I any pretensions to be, a developer. Take this as you may.
 
@@ -48,20 +48,22 @@ Arken relies on [implicit prompt caching through OpenRouter](https://openrouter.
 
 **Arken makes no provision for prompt caching with Anthropic’s Claude models.** Even [Claude’s automatic caching on OpenRouter](https://openrouter.ai/docs/guides/best-practices/prompt-caching#anthropic-claude) requires an explicit request to enable it. Arken doesn’t send `cache_control`. I couldn’t afford to test Claude. If you use it with Arken, assume you’ll be paying for the full input on every request.
 
-## Contributing
+## Future
 
-One of the people whose workflow I’ve tried to keep out of Arken is me. I’d be particularly put out if, having gone to the trouble of making my own harness, I found myself arguing with it about the way I used to do things.
+Arken started by questioning the identity of the harness itself in the current fast-moving times. As AI technology improves, and agents increase in efficiency, the infrastructure the harness needs to provide an agent will certainly change. Arken tried to provide the bare minimum an agent needs and no more. Future development will likely be in the direction of making it better for the user, AI agents are pretty good at taking care of themselves.
+
+## Contributing
 
 Arken is designed to keep things neutral. It cannot accommodate case-specific workflows, my own included, no matter how interesting or smart they are.
 
 I’m quite happy with the scope of Arken. Bug reports, fixes, corrections to the documentation and performance improvements are welcome. Please keep contributions within that scope and read `AGENTS.md` before you start. You’ll find it alongside the [contribution and naming guidelines](docs/USAGE.md#further-reading).
 
-I’m rather attached to the TUI as it is. If resizing the terminal hides half a permission prompt, I’d very much like to hear about it. If you have an idea for a different layout or a new feature, please discuss it with me before you spend an afternoon implementing it.
-
 If you’ve read this far thinking you’d have done half of it differently, I’m hoping that Arken’s reluctance to prescribe how you work makes it a good starting point for the harness you have in mind. Fork it and make it your own. If you release it as an independent application, give it a name of its own as well.
 
 ## Acknowledgements
 
-I made Arken mostly using [Codex](https://github.com/openai/codex), standing on the shoulders of [Crush](https://github.com/charmbracelet/crush), [OpenCode](https://opencode.ai/), [Pi](https://pi.dev/) and [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness).
+I made Arken mostly using [Codex](https://github.com/openai/codex). 
+
+Inspiration from other harnesses as harnesses, besides the aforementioned Codex, came by standing on the shoulders of [Crush](https://github.com/charmbracelet/crush), [OpenCode](https://opencode.ai/), [Pi](https://pi.dev/) and [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness).
 
 My thanks to the people who made all five.
