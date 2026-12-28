@@ -18,7 +18,7 @@ func (m mainScreen) hitPromptMarker(x, y int) bool {
 	if !m.editorAvailable() || !m.input.preview() || m.cp != nil {
 		return false
 	}
-	left := viewportMarginX + lipgloss.Width(m.input.Prompt)
+	left := viewportMarginX + lipgloss.Width(promptPrefix)
 	return y == m.height-2-m.input.Height() && x >= left && x < left+len(promptMarker)
 }
 
@@ -27,9 +27,9 @@ func (m mainScreen) openDraft() (mainScreen, tea.Cmd) {
 	m.cp = nil
 	m.draftPopup = &draftPopup{editor: newPromptEditor(false)}
 	// Start at the top for reading. Escape retains the original cursor too.
-	draft := *m.input.long
-	draft.pos, draft.top = 0, 0
-	m.draftPopup.editor.long = &draft
+	draft := m.input.draft
+	draft.pos, draft.top, draft.goal = 0, 0, -1
+	m.draftPopup.editor.draft = draft
 	m.sizeDraftPopup()
 	return m, nil
 }
@@ -37,7 +37,7 @@ func (m mainScreen) openDraft() (mainScreen, tea.Cmd) {
 func (m *mainScreen) sizeDraftPopup() {
 	e := &m.draftPopup.editor
 	e.SetWidth(max(1, m.width-4))
-	e.SetHeight(max(1, m.height-8))
+	e.height = max(1, m.height-8)
 }
 
 func (m mainScreen) updateDraftPopup(msg tea.Msg) (mainScreen, tea.Cmd) {
@@ -49,7 +49,9 @@ func (m mainScreen) updateDraftPopup(msg tea.Msg) (mainScreen, tea.Cmd) {
 			return m, nil
 		case "enter":
 			if p.editor.Value() != m.input.Value() {
-				m.input.long = p.editor.long
+				m.input.draft = p.editor.draft
+				m.input.pasteTarget = new(byte)
+				m.input.cursor.IsBlinked = false
 				m.histIdx = 0
 				m.syncCommandPopup()
 				m.clearEditorNotice()
@@ -72,14 +74,15 @@ func (m *mainScreen) clickDraft(x, y int) {
 	if x < 4 || x >= m.width-2 || y < 4 || y >= 4+e.Height() {
 		return
 	}
-	e.long.top = e.long.first(e.Height())
-	e.long.place(e.long.top+y-4, x-4)
+	e.cursor.IsBlinked = false
+	e.draft.top = e.draft.first(e.Height())
+	e.draft.place(e.draft.top+y-4, x-4)
 }
 
 func (m mainScreen) renderDraftPopup() string {
 	p := m.draftPopup
 	e := p.editor
-	d := e.long
+	d := e.draft
 	w := max(1, m.width-4)
 	clip := func(s string) string { return ansi.Truncate(s, w, "…") }
 	title := fmt.Sprintf("Edit prompt · %d characters · row %d/%d", d.chars, d.rowAt(d.pos)+1, len(d.rows))

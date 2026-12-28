@@ -6,6 +6,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"charm.land/bubbles/v2/cursor"
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -17,6 +18,7 @@ type longPrompt struct {
 	pos, chars, lines int
 	rows              []int
 	width, top        int
+	goal              int // preferred cell during consecutive vertical moves, or -1
 }
 
 func newLongPrompt(value string, pos, width int) *longPrompt {
@@ -26,7 +28,7 @@ func newLongPrompt(value string, pos, width int) *longPrompt {
 }
 
 func (p *longPrompt) wrap(width int) {
-	p.width = width
+	p.width, p.goal = width, -1
 	p.rows = []int{0}
 	p.indexRows(0, len(p.value))
 }
@@ -34,6 +36,9 @@ func (p *longPrompt) wrap(width int) {
 // A plain ASCII character followed by ASCII is a single cell. Check the
 // next byte as well so a combining mark stays with its base.
 func promptCell(s string) (int, int) {
+	if s[0] == '\t' {
+		return 1, len(promptTab)
+	}
 	if s[0] < utf8.RuneSelf && (len(s) == 1 || s[1] < utf8.RuneSelf) {
 		return 1, 1
 	}
@@ -41,23 +46,38 @@ func promptCell(s string) (int, int) {
 	return len(cluster), w
 }
 
+// Only expand tabs when measuring and displaying text.
+const promptTab = "    "
+
+func promptDisplay(s string) string { return strings.ReplaceAll(s, "\t", promptTab) }
+
 func (p *longPrompt) indexRows(start, end int) {
-	col := 0
+	col, word, wordWidth := 0, start, 0
 	for i := start; i < end; {
 		if p.value[i] == '\n' {
 			i++
 			p.rows = append(p.rows, i)
-			col = 0
+			col, word, wordWidth = 0, i, 0
 			continue
 		}
 		n, w := promptCell(p.value[i:])
-		// Leave room for the insertion cursor at the end of a line.
+		// Prefer a break after whitespace. Split an overlong word only
+		// between graphemes, leaving room for the insertion cursor.
+		r, _ := utf8.DecodeRuneInString(p.value[i:])
+		space := unicode.IsSpace(r)
 		if col > 0 && col+w >= p.width {
-			p.rows = append(p.rows, i)
-			col = 0
+			if space || word == p.rows[len(p.rows)-1] || wordWidth+w >= p.width {
+				word, wordWidth = i, 0
+			}
+			p.rows = append(p.rows, word)
+			col = wordWidth
 		}
 		col += w
+		wordWidth += w
 		i += n
+		if space {
+			word, wordWidth = i, 0
+		}
 	}
 }
 
@@ -83,9 +103,10 @@ func (p *longPrompt) replace(from, to int, insert string) {
 	old := p.value[from:to]
 	p.chars += utf8.RuneCountInString(insert) - utf8.RuneCountInString(old)
 	p.lines += strings.Count(insert, "\n") - strings.Count(old, "\n")
-	// Rewrap from one row before the change through the next hard break.
-	// Later rows only shift by the difference in byte lengths.
-	start := max(0, p.rowAt(from)-1)
+	// A shortened word can now fit in the preceding row. Include its
+	// predecessor too in case the change joins graphemes at the wrap.
+	// Rows after the next hard break only shift by the byte delta.
+	start := max(0, p.rowAt(from)-2)
 	end := len(p.value)
 	if n := strings.IndexByte(p.value[to:], '\n'); n >= 0 {
 		end = to + n
@@ -99,15 +120,20 @@ func (p *longPrompt) replace(from, to int, insert string) {
 	for _, off := range tail {
 		p.rows = append(p.rows, off+delta)
 	}
-	// Insertion/deletion can join a base and combining mark across the seam.
-	if p.pos < len(p.value) && p.value[p.pos] >= utf8.RuneSelf {
-		i := p.rows[p.rowAt(p.pos)]
-		for i < p.pos {
-			n, _ := promptCell(p.value[i:])
-			i += n
-		}
-		p.pos = i
+	p.pos = p.clusterBoundary(p.pos)
+}
+
+// Edits can join graphemes across the seam, and a word boundary can
+// fall between whitespace and a combining mark. Keep the cursor outside.
+func (p *longPrompt) clusterBoundary(pos int) int {
+	if pos == 0 || pos == len(p.value) || (p.value[pos] < utf8.RuneSelf && p.value[pos-1] < utf8.RuneSelf) {
+		return pos
 	}
+	i := p.rows[p.rowAt(pos)]
+	for i < pos {
+		i = p.next(i)
+	}
+	return i
 }
 
 func (p *longPrompt) prev(pos int) int {
@@ -133,6 +159,7 @@ func (p *longPrompt) next(pos int) int {
 }
 
 func (p *longPrompt) place(row, cell int) {
+	p.goal = -1
 	row = clampInt(row, 0, len(p.rows)-1)
 	p.pos = p.rows[row]
 	end := p.end(row)
@@ -148,7 +175,12 @@ func (p *longPrompt) place(row, cell int) {
 
 func (p *longPrompt) move(delta int) {
 	row := p.rowAt(p.pos)
-	p.place(row+delta, ansi.StringWidth(p.value[p.rows[row]:p.pos]))
+	goal := p.goal
+	if goal < 0 {
+		goal = ansi.StringWidth(promptDisplay(p.value[p.rows[row]:p.pos]))
+	}
+	p.place(row+delta, goal)
+	p.goal = goal
 }
 
 func (p *longPrompt) scroll(delta, height int) {
@@ -173,7 +205,27 @@ func (p *longPrompt) word(dir int) int {
 			i += dir * n
 		}
 	}
-	return i
+	return p.clusterBoundary(i)
+}
+
+// Word motion may cross lines. Word deletion stops at the line boundary,
+// and at the boundary itself deletes just the newline.
+func (p *longPrompt) deleteWord(dir int) {
+	if dir < 0 {
+		start := strings.LastIndexByte(p.value[:p.pos], '\n') + 1
+		if start == p.pos {
+			start = p.prev(p.pos)
+		} else {
+			start = max(start, p.word(-1))
+		}
+		p.replace(start, p.pos, "")
+		return
+	}
+	end := p.word(1)
+	if i := strings.IndexByte(p.value[p.pos:end], '\n'); i >= 0 {
+		end = p.pos + max(1, i)
+	}
+	p.replace(p.pos, end, "")
 }
 
 func (p *longPrompt) edit(msg tea.Msg, insert string, height int) {
@@ -186,6 +238,11 @@ func (p *longPrompt) edit(msg tea.Msg, insert string, height int) {
 			p.scroll(3, height)
 		}
 	case tea.KeyPressMsg:
+		switch ev.String() {
+		case "up", "ctrl+p", "down", "ctrl+n", "pgup", "pgdown":
+		default:
+			p.goal = -1
+		}
 		switch ev.String() {
 		case "left", "ctrl+b":
 			p.pos = p.prev(p.pos)
@@ -216,9 +273,9 @@ func (p *longPrompt) edit(msg tea.Msg, insert string, height int) {
 		case "delete", "ctrl+d":
 			p.replace(p.pos, p.next(p.pos), "")
 		case "ctrl+w", "alt+backspace":
-			p.replace(p.word(-1), p.pos, "")
+			p.deleteWord(-1)
 		case "alt+delete", "alt+d":
-			p.replace(p.pos, p.word(1), "")
+			p.deleteWord(1)
 		case "alt+l", "alt+u", "alt+c":
 			end := p.word(1)
 			word := p.value[p.pos:end]
@@ -253,6 +310,7 @@ func (p *longPrompt) edit(msg tea.Msg, insert string, height int) {
 			p.replace(p.pos, p.pos, insert)
 		}
 	case tea.PasteMsg:
+		p.goal = -1
 		p.replace(p.pos, p.pos, insert)
 	}
 	p.top = p.first(height)
@@ -263,18 +321,18 @@ func (p *longPrompt) first(height int) int {
 	return clampInt(p.top, max(0, row-height+1), min(row, max(0, len(p.rows)-height)))
 }
 
-func (p *longPrompt) view(height int) string {
+func (p *longPrompt) view(height int, caret cursor.Model) string {
 	rows := make([]string, height)
 	top := p.first(height)
 	for i := range rows {
 		row := top + i
-		rows[i] = accent.Render("› ")
+		rows[i] = accent.Render(promptPrefix)
 		if row >= len(p.rows) {
 			continue
 		}
 		start, end := p.rows[row], p.end(row)
 		if row != p.rowAt(p.pos) {
-			rows[i] += p.value[start:end]
+			rows[i] += promptDisplay(p.value[start:end])
 			continue
 		}
 		cursor, after := " ", p.pos
@@ -282,7 +340,8 @@ func (p *longPrompt) view(height int) string {
 			after = p.next(p.pos)
 			cursor = p.value[p.pos:after]
 		}
-		rows[i] += p.value[start:p.pos] + text.Reverse(true).Render(cursor) + p.value[after:end]
+		caret.SetChar(promptDisplay(cursor))
+		rows[i] += promptDisplay(p.value[start:p.pos]) + caret.View() + promptDisplay(p.value[after:end])
 	}
 	return strings.Join(rows, "\n")
 }

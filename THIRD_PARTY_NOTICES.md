@@ -13,6 +13,14 @@ preserved in [third_party/glamour/LICENSE](third_party/glamour/LICENSE).
 [PATCHES.md](third_party/glamour/PATCHES.md) records the changes. The module
 replacement in `go.mod` selects this local copy.
 
+## Local Ultraviolet fork
+
+`third_party/ultraviolet/` contains the root package runtime sources from
+`github.com/charmbracelet/ultraviolet v0.0.0-20260205113103-524a6607adb8`.
+The [MIT licence](third_party/ultraviolet/LICENSE) and
+[local input decoding changes](third_party/ultraviolet/PATCHES.md) accompany
+the copy selected by `go.mod`.
+
 ## PDF reader
 
 `github.com/gen2brain/go-fitz v1.28.2` is by Milan Nikolic (gen2brain). Its

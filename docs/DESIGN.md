@@ -661,9 +661,16 @@ are the state and rendering constraints behind them.
 The prompt grows to six visible rows. Beyond 4,096 characters the clickable
 `[...]` opens the full editor. The preview follows the cursor while copying
 and sending use the entire draft. Popup edits are applied without sending
-or discarded independently. The prompt, popup and queue treat CRLF as one
-newline. Reject any insertion beyond 10,000 logical lines without truncating
-the existing text. Soft wraps do not count.
+or discarded independently.
+
+The prompt, popup and queue share the same editor. CRLF counts as one
+newline. Tabs occupy four spaces on screen and remain tabs when copied or
+sent. Cursor movement and single-character deletion respect grapheme
+boundaries. At a line boundary, deleting a word across the boundary removes
+only the newline. Reject insertions beyond 10,000 logical lines without
+truncating the existing text. Soft wraps do not count. The
+[Ultraviolet patch](../third_party/ultraviolet/PATCHES.md) preserves a
+literal `�` in typed and pasted text.
 
 Clipboard capture is bounded to five seconds. Accept one valid path on a
 single line up to 4 KiB or up to 5 MiB of PNG data. Confirm the name for

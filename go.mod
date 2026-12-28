@@ -2,6 +2,8 @@ module harness
 
 replace charm.land/glamour/v2 => ./third_party/glamour
 
+replace github.com/charmbracelet/ultraviolet => ./third_party/ultraviolet
+
 go 1.27.0
 
 require (

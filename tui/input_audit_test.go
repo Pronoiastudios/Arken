@@ -27,7 +27,8 @@ func TestInputAuditAtCursorPasteAndLetters(t *testing.T) {
 	m.cwd = t.TempDir()
 	os.WriteFile(filepath.Join(m.cwd, "joke file.md"), []byte("x"), 0600)
 	m.setEditorValue("look here later")
-	m.input.SetCursorColumn(5)
+	m, _ = m.Update(keyPress(tea.KeyLeft, tea.ModAlt))
+	m, _ = m.Update(keyPress(tea.KeyLeft, tea.ModAlt))
 	m, scan := m.updateEditor(tea.KeyPressMsg{Code: '@', Text: "@"}, true)
 	if !m.at.active {
 		t.Fatal("@ did not open at the middle cursor")

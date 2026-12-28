@@ -3,11 +3,18 @@ package tui
 import (
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 )
 
 func (m mainScreen) Update(msg tea.Msg) (mainScreen, tea.Cmd) {
+	// Key.String returns Text verbatim. A composed input such as "left"
+	// or "enter" is text, even when it spells a shortcut.
+	if k, ok := msg.(tea.KeyPressMsg); ok && utf8.RuneCountInString(k.Text) > 1 &&
+		(m.editorAvailable() || m.draftPopup != nil || m.queuePicker != nil && m.queuePicker.editing != "") {
+		msg = tea.PasteMsg{Content: k.Text}
+	}
 	m.expireNotice(time.Now())
 	switch msg.(type) {
 	case tea.KeyPressMsg, tea.PasteMsg, tea.MouseWheelMsg, tea.MouseClickMsg:
@@ -17,6 +24,19 @@ func (m mainScreen) Update(msg tea.Msg) (mainScreen, tea.Cmd) {
 	m.inUpdate = true
 	next, cmd := m.update(msg)
 	next.inUpdate = false
+	// A dialog can consume the timer that would reveal a blinking cursor.
+	// Leave covered editors with a visible cursor for when they return.
+	if !next.editorAvailable() {
+		next.input.cursor.IsBlinked = false
+	}
+	if next.perm != nil {
+		if next.queuePicker != nil {
+			next.queuePicker.editor.cursor.IsBlinked = false
+		}
+		if next.draftPopup != nil {
+			next.draftPopup.editor.cursor.IsBlinked = false
+		}
+	}
 	switch msg.(type) {
 	case animationTickMsg, noticeExpiredMsg, tea.KeyPressMsg, tea.WindowSizeMsg:
 		next.showJobIssues()

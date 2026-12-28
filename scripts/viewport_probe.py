@@ -933,7 +933,7 @@ def check_tui_audit():
         send(b"\x16")
 
     for paste_text in (paste, paste_clipboard):
-        long_prompt = "LONG_PASTE_START\n" + "café 日本語 and more text\n" * 280 + "LONG_PASTE_END"
+        long_prompt = "LONG_PASTE_START\n" + "café 日本語 and more text\n" * 280 + "tab\tand replacement �\nLONG_PASTE_END"
         paste_text(long_prompt.replace("\n", "\r\n"))
         await_text("LONG_PASTE_END")
         assert "LONG_PASTE_START" not in view(), view()
@@ -954,6 +954,12 @@ def check_tui_audit():
         else:
             send(b"\x1b")
         await_text("› [...]")
+        # A literal replacement character is valid UTF-8 both in a paste
+        # and when typed. Check both against the actual provider payload.
+        send(b"\x1b[1;5F")  # Ctrl+End
+        send("typed �!".encode())
+        await_text("LONG_PASTE_ENDtyped �!")
+        long_prompt += "typed �!"
         request_number = len(requests) + 1
         send(b"\r")
         await_text(f"PASTE_RECEIVED_{request_number}")

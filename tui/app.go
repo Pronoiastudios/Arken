@@ -50,7 +50,7 @@ func Run(cfg *config.Config, store *session.Store, ag *agent.Agent) error {
 func (m Model) Init() tea.Cmd { return nil }
 
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	if key, ok := msg.(tea.KeyPressMsg); ok {
+	if key, ok := msg.(tea.KeyPressMsg); ok && key.Text == "" {
 		switch key.String() {
 		case "ctrl+c":
 			// The main screen owns conversation/draft copying. Escape cancels
@@ -153,6 +153,7 @@ func (m *Model) applyNav(msg navMsg) {
 			m.notice = ""
 			// A cost-refresh timer may have arrived while a picker was open.
 			// Rejoin accounting without rebuilding a live conversation.
+			m.main.input.cursor.IsBlinked = false
 			m.main.costRefreshScheduled = false
 			if tr, err := m.store.Load(m.main.sessID); err == nil {
 				m.main.refreshCost(tr)

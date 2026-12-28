@@ -317,4 +317,5 @@ source-sharing obligations.
 
 Third-party material keeps its own copyright notices and licence terms. See
 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md), including the retained MIT
-licence for the local Glamour fork and the AGPL terms for the PDF reader.
+licences for the local Glamour and Ultraviolet forks and the AGPL terms for
+the PDF reader.

@@ -187,7 +187,7 @@ func (m mainScreen) atKey(msg tea.KeyPressMsg) (mainScreen, tea.Cmd) {
 			}) {
 				path = strings.ReplaceAll(strconv.Quote(path), "\uFFFD", `\uFFFD`)
 			}
-			// The textarea silently truncates pasted text at its limit.
+			// Check the whole path before closing the finder.
 			value := path + " "
 			if limit := m.input.CharLimit; limit > 0 && utf8.RuneCountInString(value) > limit-m.input.Length() {
 				f.tooLong = true

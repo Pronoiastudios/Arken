@@ -248,8 +248,8 @@ func TestCtrlCCopiesDraftWithoutChangingInput(t *testing.T) {
 	m := root.main
 	draft := "  draft café 日本語\nsecond line  "
 	m.input.SetValue(draft)
-	m.input.CursorStart()
-	row, col := m.input.Line(), m.input.Column()
+	m, _ = m.Update(keyPress('a', tea.ModCtrl))
+	pos := m.input.offset()
 	previous := clipboardWrite
 	defer func() { clipboardWrite = previous }()
 	var captured string
@@ -266,7 +266,7 @@ func TestCtrlCCopiesDraftWithoutChangingInput(t *testing.T) {
 		if captured != draft || next.input.Value() != "later draft" || next.notice != "(prompt copied to clipboard)" {
 			t.Fatalf("draft copy: clipboard=%q input=%q notice=%q", captured, next.input.Value(), next.notice)
 		}
-		if m.input.Line() != row || m.input.Column() != col {
+		if m.input.offset() != pos {
 			t.Fatal("copy moved cursor")
 		}
 	}

@@ -129,7 +129,7 @@ func (m mainScreen) queuePickerKey(msg tea.KeyPressMsg) (mainScreen, tea.Cmd) {
 		}
 		p.editing, p.images, p.err = item.ID, item.ImageCount, ""
 		m.sizeQueueEditor()
-		return m, p.editor.Focus()
+		return m, p.editor.cursor.Focus()
 	}
 	return m, nil
 }
@@ -152,7 +152,7 @@ func (m mainScreen) queuePickerWidth() int { return max(1, min(72, m.width-8)) }
 func (m *mainScreen) sizeQueueEditor() {
 	p := m.queuePicker
 	p.editor.SetWidth(m.queuePickerWidth())
-	p.editor.SetHeight(max(1, min(8, m.height-10-len(m.queueWarning(m.queuePickerWidth())))))
+	p.editor.height = max(1, min(8, m.height-10-len(m.queueWarning(m.queuePickerWidth()))))
 }
 
 // The popup covers both the footer and the normal model-change notice.

@@ -45,7 +45,7 @@ func TestRootRoutesStoredWindowSizeIntoNewMainScreen(t *testing.T) {
 	if m.main.width != 100 || m.main.height != 30 {
 		t.Fatalf("main size = %dx%d, want 100x30", m.main.width, m.main.height)
 	}
-	// Textarea.Width reports the editable portion; its two-cell prompt makes
+	// Width reports the editable portion; its two-cell prompt makes
 	// the complete editor exactly 96 cells wide.
 	if m.main.input.Width() != 94 {
 		t.Fatalf("editor content width = %d, want 94", m.main.input.Width())
@@ -152,8 +152,8 @@ func TestMultilineArrowsMoveInsideEditorBeforeHistory(t *testing.T) {
 
 	updated, _ = m.Update(keyPress(tea.KeyUp, 0))
 	m = updated.(Model)
-	if got := m.main.input.Value(); got != "first\nsecond" || m.main.input.Line() != 0 {
-		t.Fatalf("first Up = value %q, line %d; want unchanged value on line 0", got, m.main.input.Line())
+	if got := m.main.input.Value(); got != "first\nsecond" || m.main.input.offset() != len("first") {
+		t.Fatalf("first Up = value %q, offset %d; want unchanged value on line 0", got, m.main.input.offset())
 	}
 
 	updated, _ = m.Update(keyPress(tea.KeyUp, 0))
@@ -210,7 +210,7 @@ func TestLongPromptPopupKeepsUnicodeAndCursorAcrossResize(t *testing.T) {
 	block := "日e\u0301\n" + strings.Repeat("中", 5000)
 	step(tea.PasteMsg{Content: block})
 	if m.input.Value() != "a"+block+"b" {
-		t.Fatal("switching editors lost text around insertion")
+		t.Fatal("entering preview lost text around insertion")
 	}
 	step(keyPress(tea.KeyF2, 0))
 	step(tea.WindowSizeMsg{Width: 55, Height: 18})
@@ -232,5 +232,48 @@ func TestLongPromptPopupKeepsUnicodeAndCursorAcrossResize(t *testing.T) {
 	step(tea.PasteMsg{Content: "!"})
 	if m.draftPopup != nil || m.input.Value() != "a日edited\nline!\n"+strings.Repeat("中", 5000)+"b" {
 		t.Fatal("Escape changed original text or insertion position")
+	}
+}
+
+func TestPromptEditingAtLineBoundaries(t *testing.T) {
+	for _, prefix := range []string{"", strings.Repeat("x", promptPreviewThreshold)} {
+		e := newPromptEditor(true)
+		// Alt+Left used to loop forever with no preceding word.
+		e.edit(keyPress(tea.KeyLeft, tea.ModAlt))
+		e.SetValue(prefix + "ae\u0301\nb")
+		e.edit(keyPress('a', tea.ModCtrl))
+		e.edit(keyPress(tea.KeyLeft, 0))
+		e.edit(keyPress(tea.KeyLeft, 0))
+		e.edit(keyPress(tea.KeyDelete, 0))
+		if e.Value() != prefix+"a\nb" {
+			t.Fatal("Delete split the accent or removed the following newline")
+		}
+		e.edit(keyPress(tea.KeyRight, 0))
+		e.edit(keyPress('w', tea.ModCtrl))
+		if e.Value() != prefix+"ab" {
+			t.Fatal("Ctrl+W at line start deleted text on the preceding line")
+		}
+	}
+}
+
+func TestPromptTextAndRecalledCursor(t *testing.T) {
+	m, _, _ := routedMain(t)
+	step := func(msg tea.Msg) {
+		next, _ := m.Update(msg)
+		m = next.(Model)
+	}
+	for _, word := range []string{"left", "ctrl+q", "enter"} {
+		step(tea.KeyPressMsg{Code: tea.KeyExtended, Text: word})
+	}
+	step(tea.PasteMsg{Content: "\t�\r\n👩‍💻"})
+	step(keyPress(tea.KeyBackspace, 0))
+	if got := m.main.input.Value(); got != "leftctrl+qenter\t�\n" {
+		t.Fatalf("changed composed text, paste or emoji: %q", got)
+	}
+	m.main.history = []string{strings.Repeat("line\n", 12) + "last"}
+	step(keyPress(tea.KeyHome, tea.ModCtrl))
+	step(keyPress(tea.KeyUp, 0))
+	if !strings.Contains(stripANSI(m.main.input.View()), "last") {
+		t.Fatal("history recall hid the insertion point")
 	}
 }

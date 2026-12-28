@@ -86,6 +86,9 @@ var (
 	selectionHighlight = lipgloss.NewStyle().
 				Background(lipgloss.Color("#5c5148"))
 
+	// Keep the terminal's standard white cursor for short prompts.
+	promptCursor = lipgloss.NewStyle().Foreground(lipgloss.Color("7"))
+
 	promptBubble = lipgloss.NewStyle().
 			Background(lipgloss.Color("#3a3f52")).
 			Foreground(lipgloss.Color("#e2e8f0"))

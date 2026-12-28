@@ -109,8 +109,8 @@ func (m *mainScreen) refreshQueue() {
 }
 
 // inputHeight is the stacked height of the input row in View. The normal
-// editor is the textarea (its View pads to Height); every modal prompt
-// (search/key/export/attach/...) is a single line. This mirrors inputLine
+// editor draws Height rows. Modal prompts (search/key/export/attach/...)
+// each occupy a single line. This mirrors inputLine
 // without rendering it, so it stays safe on zero-value screens in tests and
 // exact when a modal sits over a multi-line draft.
 func (m mainScreen) inputHeight() int {

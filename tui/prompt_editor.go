@@ -1,28 +1,22 @@
 package tui
 
 import (
-	"math"
 	"strings"
 	"unicode"
-	"unicode/utf8"
 
-	"charm.land/bubbles/v2/key"
-	"charm.land/bubbles/v2/textarea"
+	"charm.land/bubbles/v2/cursor"
 	tea "charm.land/bubbletea/v2"
-	"charm.land/lipgloss/v2"
 	"github.com/atotto/clipboard"
 )
 
-// Keep Bubbles' normal editing behavior for short prompts. Beyond this size
-// its Update and View both paint the entire buffer, even for a six-row box.
-const promptPreviewThreshold = 4096
-const promptMarker = "[...]"
-
-// Bubbles v2.1.0 silently discards lines beyond this limit on insertion.
 const (
-	promptLineLimit       = 10_000
-	promptLineLimitNotice = "Prompt editor holds up to 10,000 lines. Draft unchanged."
-	promptClipboardNotice = "Could not read text from the clipboard."
+	promptPreviewThreshold = 4096
+	promptMarker           = "[...]"
+	promptPrefix           = "› "
+	promptRows             = 6
+	promptLineLimit        = 10_000
+	promptLineLimitNotice  = "Prompt editor holds up to 10,000 lines. Draft unchanged."
+	promptClipboardNotice  = "Could not read text from the clipboard."
 )
 
 type promptClipboardMsg struct {
@@ -31,45 +25,30 @@ type promptClipboardMsg struct {
 	err    error
 }
 
+// All three editors use the same buffer. The preview changes only how many
+// rows we draw, never how keys edit the text.
 type promptEditor struct {
-	textarea.Model
-	long        *longPrompt
+	draft       longPrompt
+	inline      bool
+	height      int
+	CharLimit   int
 	pasteTarget *byte
+	cursor      cursor.Model
 }
 
 func newPromptEditor(inline bool) promptEditor {
-	in := textarea.New()
-	in.Prompt = "› "
-	in.ShowLineNumbers = false
-	in.DynamicHeight = inline
-	in.MinHeight = 1
-	in.MaxHeight = 0
-	if inline {
-		in.MaxHeight = 6
-	}
-	// Zero would make the display height limit Shift+Enter as well.
-	in.MaxContentHeight = math.MaxInt
-	in.SetHeight(1)
-	in.SetWidth(60)
-	in.KeyMap.InsertNewline = key.NewBinding(key.WithKeys("shift+enter", "ctrl+j"))
-	styles := in.Styles()
-	styles.Focused.CursorLine = lipgloss.NewStyle()
-	styles.Focused.Prompt = accent
-	styles.Blurred.CursorLine = lipgloss.NewStyle()
-	styles.Blurred.Prompt = dim
-	in.SetStyles(styles)
-	in.Focus()
-	return promptEditor{Model: in, pasteTarget: new(byte)}
+	e := promptEditor{inline: inline, height: 1, cursor: cursor.New()}
+	e.cursor.Style = promptCursor
+	e.SetWidth(60)
+	e.Reset()
+	return e
 }
 
 func normalizePrompt(s string) string {
 	s = strings.ReplaceAll(s, "\r\n", "\n")
 	s = strings.ReplaceAll(s, "\r", "\n")
-	// Match the textarea's treatment of tabs and terminal control codes
-	// before deciding whether the insertion switches to the long editor.
-	s = strings.ReplaceAll(s, "\t", "    ")
 	return strings.Map(func(r rune) rune {
-		if r != '\n' && (unicode.IsControl(r) || r == utf8.RuneError) {
+		if r != '\n' && r != '\t' && unicode.IsControl(r) {
 			return -1
 		}
 		return r
@@ -77,8 +56,7 @@ func normalizePrompt(s string) string {
 }
 
 func (e *promptEditor) Reset() {
-	e.pasteTarget, e.long = new(byte), nil
-	e.Model.Reset()
+	e.SetValue("")
 }
 
 // SetValue also guards whole drafts restored from history or the queue.
@@ -87,90 +65,52 @@ func (e *promptEditor) SetValue(value string) bool {
 	if strings.Count(value, "\n") >= promptLineLimit {
 		return false
 	}
-	e.pasteTarget, e.long = new(byte), nil
-	if utf8.RuneCountInString(value) > promptPreviewThreshold {
-		e.Model.Reset()
-		e.long = newLongPrompt(value, len(value), e.Width())
-		return true
-	}
-	e.Model.SetValue(value)
-	e.Model.MoveToEnd()
+	e.pasteTarget = new(byte)
+	e.draft = *newLongPrompt(value, len(value), e.Width())
+	e.cursor.IsBlinked = false
 	return true
 }
 
 func (e *promptEditor) SetWidth(width int) {
-	e.Model.SetWidth(width)
-	if e.long != nil && e.long.width != e.Width() {
-		e.long.wrap(e.Width())
+	// Leave two cells for the prompt prefix.
+	if w := max(1, width-2); w != e.Width() {
+		e.draft.wrap(w)
 	}
 }
 
-func (e promptEditor) Value() string {
-	if e.long != nil {
-		return e.long.value
-	}
-	return e.Model.Value()
-}
-
-func (e promptEditor) LineCount() int {
-	if e.long != nil {
-		return e.long.lines
-	}
-	return e.Model.LineCount()
-}
+func (e promptEditor) Width() int    { return e.draft.width }
+func (e promptEditor) Value() string { return e.draft.value }
+func (e promptEditor) Length() int   { return e.draft.chars }
+func (e promptEditor) offset() int   { return e.draft.pos }
 
 func (e promptEditor) preview() bool {
-	return e.DynamicHeight && e.long != nil && e.long.chars > promptPreviewThreshold
+	return e.inline && e.Length() > promptPreviewThreshold
 }
 
 func (e promptEditor) Height() int {
-	if e.long != nil && e.DynamicHeight {
-		if e.preview() {
-			return e.MaxHeight
-		}
-		return min(e.MaxHeight, len(e.long.rows))
+	if !e.inline {
+		return max(1, e.height)
 	}
-	return e.Model.Height()
+	if e.preview() {
+		return promptRows
+	}
+	return min(promptRows, len(e.draft.rows))
 }
 
 func (e promptEditor) View() string {
-	if e.long == nil {
-		return e.Model.View()
+	if e.Length() > promptPreviewThreshold {
+		e.cursor.Style, e.cursor.IsBlinked = text, false
 	}
 	if e.preview() {
-		marker := accent.Render(e.Prompt+promptMarker) + renderHint("  f2 edit", "f2")
-		return marker + "\n" + e.long.view(e.Height()-1)
+		marker := accent.Render(promptPrefix+promptMarker) + renderHint("  f2 edit", "f2")
+		return marker + "\n" + e.draft.view(e.Height()-1, e.cursor)
 	}
-	return e.long.view(e.Height())
-}
-
-// offset converts the textarea's logical row and rune column to a byte
-// position only when opening the finder or switching editors.
-func (e promptEditor) offset() int {
-	if e.long != nil {
-		return e.long.pos
-	}
-	s, off := e.Value(), 0
-	for range e.Line() {
-		off += strings.IndexByte(s[off:], '\n') + 1
-	}
-	for range e.Column() {
-		_, n := utf8.DecodeRuneInString(s[off:])
-		off += n
-	}
-	return off
+	return e.draft.view(e.Height(), e.cursor)
 }
 
 func (e promptEditor) canMove(dir int) bool {
-	if e.long != nil {
-		row := e.long.rowAt(e.long.pos) + dir
-		return row >= 0 && row < len(e.long.rows)
-	}
-	info := e.LineInfo()
-	if dir < 0 {
-		return e.Line() > 0 || info.RowOffset > 0
-	}
-	return e.Line() < e.LineCount()-1 || info.RowOffset < info.Height-1
+	row := e.draft.rowAt(e.offset()) + dir
+	return row >= 0 && row < len(e.draft.rows)
 }
 
 // A clipboard result belongs to one editor instance. Never redirect a late
@@ -189,35 +129,34 @@ func (e *promptEditor) edit(msg tea.Msg) (tea.Cmd, string) {
 		msg = tea.PasteMsg{Content: insert}
 	case tea.PasteMsg:
 		insert = normalizePrompt(ev.Content)
-		msg = tea.PasteMsg{Content: insert}
 	case tea.KeyPressMsg:
-		switch {
-		case key.Matches(ev, e.KeyMap.Paste):
+		switch ev.String() {
+		case "ctrl+v":
 			target := e.pasteTarget
 			return func() tea.Msg {
 				s, err := clipboard.ReadAll()
 				return promptClipboardMsg{target: target, text: s, err: err}
 			}, ""
-		case key.Matches(ev, e.KeyMap.InsertNewline):
+		case "shift+enter", "ctrl+j":
 			insert = "\n"
 		default:
-			insert = normalizePrompt(ev.Text)
-			ev.Text = insert
-			msg = ev
+			insert = normalizePrompt(printableKey(ev))
 		}
+	case tea.MouseWheelMsg:
+	default:
+		var cmd tea.Cmd
+		e.cursor, cmd = e.cursor.Update(msg)
+		return cmd, ""
 	}
-	if e.LineCount()+strings.Count(insert, "\n") > promptLineLimit {
+	if e.draft.lines+strings.Count(insert, "\n") > promptLineLimit {
 		return nil, promptLineLimitNotice
 	}
-	if e.long == nil && insert != "" && utf8.RuneCountInString(e.Value())+utf8.RuneCountInString(insert) > promptPreviewThreshold {
-		e.long = newLongPrompt(e.Value(), e.offset(), e.Width())
-		e.Model.Reset()
+	before, pos := e.Value(), e.offset()
+	e.draft.edit(msg, insert, e.Height())
+	if e.Length() > promptPreviewThreshold {
+		e.cursor.IsBlinked = false
+	} else if pos != e.offset() || before != e.Value() {
+		return e.cursor.Focus(), ""
 	}
-	if e.long != nil {
-		e.long.edit(msg, insert, e.Height())
-		return nil, ""
-	}
-	var cmd tea.Cmd
-	e.Model, cmd = e.Model.Update(msg)
-	return cmd, ""
+	return nil, ""
 }
