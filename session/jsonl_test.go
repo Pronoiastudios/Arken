@@ -300,7 +300,11 @@ func TestRecentModelsUsesBranchHistoryAcrossRestarts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	eq(t, store.RecentModels("fallback"), []string{"vendor/a", "vendor/c", "vendor/b"})
+	recent, skipped := store.RecentModels("fallback")
+	if skipped != 0 {
+		t.Fatal("unexpected unreadable history")
+	}
+	eq(t, recent, []string{"vendor/a", "vendor/c", "vendor/b"})
 }
 
 func TestTitlesStayBoundedAndLegacyHeadersRemainListed(t *testing.T) {
@@ -477,5 +481,32 @@ func TestDirectoryLockSerializesAppendAndHeaderRewrite(t *testing.T) {
 	}
 	if tr.Header.Title != "renamed while appending" {
 		t.Fatalf("title after rewrite = %q", tr.Header.Title)
+	}
+}
+
+func TestLatestFractionalSecondsAndHeaderWithoutNewline(t *testing.T) {
+	st, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, stamp := range map[string]string{"later": ".11Z", "earlier": ".1Z", "whole": "Z", "legacy": "bad"} {
+		b, err := json.Marshal(SessionHeader{ID: id, Type: "session", Timestamp: "2026-01-01T10:00:07" + stamp})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(st.Dir, id+".jsonl"), b, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	meta, err := st.Latest()
+	if err != nil || meta.ID != "later" {
+		t.Fatalf("wrong newest session: %v %v", meta, err)
+	}
+	if err := st.Rename(meta.ID, "updated"); err != nil {
+		t.Fatal(err)
+	}
+	tr, err := st.Load(meta.ID)
+	if err != nil || tr.Header.Title != "updated" {
+		t.Fatalf("header rewrite: %v %v", tr, err)
 	}
 }

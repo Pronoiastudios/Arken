@@ -297,7 +297,7 @@ func (w *WebsearchTool) parseSearchResults(ctx context.Context, body []byte, sta
 	if status != http.StatusOK {
 		excerpt := strings.TrimSpace(string(body))
 		if len(excerpt) > 300 {
-			excerpt = excerpt[:300] + "..."
+			excerpt = BytePrefix(excerpt, 300) + "..."
 		}
 		return searchPage{}, fmt.Errorf("search failed with HTTP %d%s", status, excerptSuffix(excerpt))
 	}
@@ -629,7 +629,7 @@ func formatSources(engines []searchEngine) string {
 		sort.Strings(groups[c])
 		fmt.Fprintf(&b, "%s: %s\n", c, strings.Join(groups[c], ", "))
 		if b.Len() > 12000 {
-			return b.String()[:12000] + " [list clipped]"
+			return BytePrefix(b.String(), 12000) + " [list clipped]"
 		}
 	}
 	if len(named) > 0 {
@@ -637,7 +637,7 @@ func formatSources(engines []searchEngine) string {
 		fmt.Fprintf(&b, "By name only: %s", strings.Join(named, ", "))
 	}
 	if b.Len() > 12000 {
-		return b.String()[:12000] + " [list clipped]"
+		return BytePrefix(b.String(), 12000) + " [list clipped]"
 	}
 	return strings.TrimSpace(b.String())
 }

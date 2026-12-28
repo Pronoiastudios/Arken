@@ -329,6 +329,12 @@ class TerminalScreen(pyte.Screen):
     # Bubble Tea uses VT scroll-region commands. pyte does not implement CSI
     # S/T, so implement their standard semantics instead of treating the
     # resulting stale rows as an application rendering defect.
+    def back_tab(self, count=1):
+        # CSI Z moves back by tab stops. Ignoring it leaves old digits
+        # on screen when the branch picker updates only a row's number.
+        for _ in range(count or 1):
+            self.cursor.x = max((x for x in self.tabstops if x < self.cursor.x), default=0)
+
     def scroll_up(self, count=1):
         x, y = self.cursor.x, self.cursor.y
         self.cursor.y = self.margins.bottom if self.margins else self.lines - 1
@@ -345,7 +351,7 @@ class TerminalScreen(pyte.Screen):
 
 
 class TerminalStream(pyte.Stream):
-    csi = dict(pyte.Stream.csi, S="scroll_up", T="scroll_down")
+    csi = dict(pyte.Stream.csi, S="scroll_up", T="scroll_down", Z="back_tab")
 
 
 screen = TerminalScreen(100, 30)
@@ -884,14 +890,20 @@ def check_tui_audit():
     await_text("image name: audit-diagram.png")
     send(b"\r")
     await_text("audit-diagram.png (clipboard)")
+    staged = root / "audit-diagram.png"
+    pixels = staged.read_bytes()
     send(b"\x1b")
-    report("pasted clipboard image name is accepted and visibly attached")
-    clipboard.append(str(root / "audit-diagram.png").encode())
+    assert not staged.exists(), "clearing the draft leaked a staged screenshot"
+    report("pasted image name is accepted and the staging file is cleared with the draft")
+    original = root / "user-image.png"
+    original.write_bytes(pixels)
+    clipboard.append(str(original).encode())
     send(b"\x1b[118;6u")
     await_text("attached image from clipboard")
-    await_text("audit-diagram.png (clipboard)")
+    await_text("user-image.png (clipboard)")
     send(b"\x1b")
-    report("a copied image path still attaches")
+    assert original.read_bytes() == pixels, "clearing the draft changed a user image"
+    report("a copied image path still attaches and clearing it preserves the original")
 
     send(b"history first\r")
     await_text("AUDIT_COMPLETE")

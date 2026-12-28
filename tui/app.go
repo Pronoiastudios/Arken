@@ -43,7 +43,10 @@ func New(cfg *config.Config, store *session.Store, ag *agent.Agent) Model {
 
 func Run(cfg *config.Config, store *session.Store, ag *agent.Agent) error {
 	m := New(cfg, store, ag)
-	_, err := tea.NewProgram(m).Run()
+	final, err := tea.NewProgram(m).Run()
+	if app, ok := final.(Model); ok {
+		app.main.stopReader()
+	}
 	return errors.Join(err, m.svc.Shutdown())
 }
 
@@ -118,6 +121,21 @@ func (m *Model) updateActive(msg tea.Msg) tea.Cmd {
 		m.main.finishLayout(done)
 		return nil
 	}
+	if m.screen != screenMain {
+		switch event := msg.(type) {
+		case readerBatch:
+			var cmd tea.Cmd
+			m.main, cmd = m.main.Update(msg)
+			return cmd
+		case animationTickMsg:
+			// Pause while covered. Rejoining will schedule a fresh tick.
+			if event == m.main.animation {
+				m.main.animation = animationTickMsg{}
+			}
+			return nil
+		}
+		msg = normalizeInput(msg)
+	}
 	switch m.screen {
 	case screenEntry:
 		mm, cmd := m.entry.Update(msg)
@@ -183,9 +201,14 @@ func (m *Model) applyNav(msg navMsg) {
 				return
 			}
 		}
+		m.main.stopReader()
+		m.notice = ""
 		m.restoreResearch(sess, fresh)
 		m.main = newMainScreen(m.cfg, m.store, m.svc, sess, model)
-		m.notice = ""
+		if m.notice != "" {
+			m.main.setNotice("Discuss mode · could not save starting mode: " + m.notice)
+			m.notice = ""
+		}
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"time"
 
 	"harness/agent"
@@ -16,26 +17,58 @@ type eventMsg struct{ ev agent.Event }
 
 type eventBatchMsg []agent.Event
 
-type animationTickMsg struct{}
+type animationTickMsg struct{ started time.Time }
+
+// Only an outstanding command owns the receive. Retiring a screen must
+// stop even a command that Bubble Tea has scheduled but hasn't started.
+type eventReader struct {
+	stop chan struct{}
+	once sync.Once
+}
+
+type readerBatch struct {
+	reader *eventReader
+	events eventBatchMsg
+}
+
+func (m *mainScreen) stopReader() {
+	if r := m.reader; r != nil {
+		close(r.stop)
+		// Join an active receive or preempt a command still waiting to run.
+		r.once.Do(func() {})
+		m.reader = nil
+	}
+}
 
 func (m *mainScreen) pump() tea.Cmd {
-	if m.pumping || m.batching {
+	if m.reader != nil || m.batching {
 		return nil
 	}
-	m.pumping = true
-	svc, sessID := m.svc, m.sessID
+	r := &eventReader{stop: make(chan struct{})}
+	m.reader = r
+	ch := m.svc.Events(m.sessID)
 	return func() tea.Msg {
-		ch := svc.Events(sessID)
-		events := eventBatchMsg{<-ch}
-		for len(events) < 128 {
+		var events eventBatchMsg
+		r.once.Do(func() {
 			select {
+			case <-r.stop:
+				return
 			case ev := <-ch:
 				events = append(events, ev)
-			default:
-				return events
 			}
+			for len(events) < 128 {
+				select {
+				case ev := <-ch:
+					events = append(events, ev)
+				default:
+					return
+				}
+			}
+		})
+		if len(events) == 0 {
+			return nil
 		}
-		return events
+		return readerBatch{r, events}
 	}
 }
 
@@ -235,8 +268,8 @@ func (m mainScreen) handleEvent(ev agent.Event) (mainScreen, tea.Cmd) {
 	return m, tea.Batch(notification, m.startAnimation())
 }
 
-func animationTick() tea.Cmd {
-	return tea.Tick(140*time.Millisecond, func(time.Time) tea.Msg { return animationTickMsg{} })
+func animationTick(tick animationTickMsg) tea.Cmd {
+	return tea.Tick(140*time.Millisecond, func(time.Time) tea.Msg { return tick })
 }
 
 func (m mainScreen) animationActive() bool {
@@ -247,11 +280,11 @@ func (m mainScreen) animationActive() bool {
 }
 
 func (m *mainScreen) startAnimation() tea.Cmd {
-	if m.animating || !m.animationActive() {
+	if !m.animation.started.IsZero() || !m.animationActive() {
 		return nil
 	}
-	m.animating = true
-	return animationTick()
+	m.animation = animationTickMsg{started: time.Now()}
+	return animationTick(m.animation)
 }
 
 func (m *mainScreen) finalize() {

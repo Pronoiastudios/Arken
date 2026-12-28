@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"harness/config"
+	"harness/tools"
 )
 
 type chatMessage struct {
@@ -842,7 +843,7 @@ func nextStreamPayload(sc *bufio.Scanner) ([]byte, error) {
 
 func errorExcerpt(excerpt string) string {
 	if len(excerpt) > 1024 {
-		excerpt = excerpt[:1024] + "..."
+		excerpt = tools.BytePrefix(excerpt, 1024) + "..."
 	}
 	return excerpt
 }

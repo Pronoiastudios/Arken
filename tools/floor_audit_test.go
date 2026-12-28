@@ -2,7 +2,6 @@ package tools
 
 import (
 	"context"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -48,18 +47,18 @@ func TestDirectFileToolsEnforceProtectedPaths(t *testing.T) {
 func TestPDFCacheProtectsIndividualFilesAndCleanup(t *testing.T) {
 	r := NewRegistry()
 	setRegistryDir(t, r, t.TempDir())
-	u, _ := url.Parse("https://example.invalid/synthetic.pdf")
 	w := &WebsearchTool{}
-	dest, _, name, dir, _, msg := w.writePDFCache(u, u, []byte("ORIGINAL"))
-	if msg != "" {
-		t.Fatal(msg)
+	dest, _, err := w.writePDFCache([]byte("ORIGINAL"))
+	if err != nil {
+		t.Fatal(err)
 	}
+	name, dir := filepath.Base(dest), filepath.Dir(dest)
 	stale := filepath.Join(dir, ".download-protected.pdf")
 	writeSizedFile(t, dir, filepath.Base(stale), 10, 2*time.Hour)
 	setProtectedRoots([]string{dest, stale})
-	_, _, _, _, _, msg = w.writePDFCache(u, u, []byte("REPLACEMENT"))
-	if !strings.Contains(msg, "protected") {
-		t.Fatalf("protected refresh accepted: %q", msg)
+	_, _, err = w.writePDFCache([]byte("ORIGINAL"))
+	if err == nil || !strings.Contains(err.Error(), "protected") {
+		t.Fatalf("protected refresh accepted: %v", err)
 	}
 	writeSizedFile(t, dir, "ordinary.pdf", 10, time.Hour)
 	if got := sweepWebcache(dir, "", 0); got != 1 {

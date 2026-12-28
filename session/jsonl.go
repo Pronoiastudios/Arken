@@ -617,7 +617,15 @@ func (s *Store) List() ([]SessionMeta, error) {
 		}
 		out = append(out, SessionMeta{ID: h.ID, Title: h.Title, Timestamp: h.Timestamp, CWD: h.CWD, Model: h.Model})
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Timestamp > out[j].Timestamp })
+	// RFC3339Nano omits trailing zeros, so lexical order can reverse
+	// same-second records. Leave unparseable legacy dates at the end.
+	times := make(map[string]time.Time, len(out))
+	for _, meta := range out {
+		times[meta.Timestamp], _ = time.Parse(time.RFC3339Nano, meta.Timestamp)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		return times[out[i].Timestamp].After(times[out[j].Timestamp])
+	})
 	return out, errors.Join(problems...)
 }
 
@@ -626,7 +634,17 @@ func (s *Store) Latest() (*SessionMeta, error) {
 	if len(list) == 0 {
 		return nil, errors.Join(errors.New("no sessions exist yet"), err)
 	}
-	return &list[0], err
+	for i, meta := range list {
+		tr, loadErr := s.Load(meta.ID)
+		if loadErr == nil {
+			_, loadErr = tr.PathToLeaf()
+		}
+		if loadErr == nil {
+			return &list[i], err
+		}
+		err = errors.Join(err, fmt.Errorf("skipping %s: %w", meta.ID, loadErr))
+	}
+	return nil, errors.Join(err, errors.New("no readable sessions"))
 }
 
 func (s *Store) Delete(id string) error {
@@ -684,13 +702,16 @@ func (s *Store) rewriteHeader(id string, mutate func(*SessionHeader)) error {
 	if err != nil {
 		return fmt.Errorf("could not read session %s: %w", id, err)
 	}
-	nl := bytes.IndexByte(data, '\n')
-	if nl < 0 {
+	line, rest, _ := bytes.Cut(data, []byte{'\n'})
+	if len(line) == 0 {
 		return fmt.Errorf("session %s is corrupt: no header", id)
 	}
 	var h SessionHeader
-	if err := json.Unmarshal(data[:nl], &h); err != nil {
+	if err := json.Unmarshal(line, &h); err != nil {
 		return fmt.Errorf("session %s is corrupt: %w", id, err)
+	}
+	if h.Type != "session" || h.ID != id {
+		return fmt.Errorf("session %s is corrupt: invalid header", id)
 	}
 	mutate(&h)
 	headerLine, err := json.Marshal(h)
@@ -710,7 +731,7 @@ func (s *Store) rewriteHeader(id string, mutate func(*SessionHeader)) error {
 	if _, err := out.Write(append(headerLine, '\n')); err != nil {
 		return err
 	}
-	if _, err := out.Write(data[nl+1:]); err != nil {
+	if _, err := out.Write(rest); err != nil {
 		return err
 	}
 	if err := out.Sync(); err != nil {

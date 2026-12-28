@@ -9,6 +9,7 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+	"unicode/utf8"
 )
 
 func TestBackgroundJobOutputWait(t *testing.T) {
@@ -206,5 +207,22 @@ func TestEmptyProtectedListAllowsConfigButStillUsesSandbox(t *testing.T) {
 	}
 	if strings.Contains(out, host) {
 		t.Fatal("empty protection list disabled process sandbox")
+	}
+}
+
+func TestJobTruncationAtSplitRune(t *testing.T) {
+	j := &shellJob{info: JobInfo{Status: "running"}}
+	j.buf.Write([]byte(strings.Repeat("a", bashOutputLimit-1) + "\xe2"))
+	j.buf.Write([]byte("\x82\xac"))
+	m := NewJobManager()
+	_, live := m.inspect(j)
+	if !utf8.ValidString(live) || !strings.Contains(live, "retention truncated") {
+		t.Fatal("broken live output or missing retention notice")
+	}
+	j.info.Status = "completed"
+	j.result, _ = bashResult(context.Background(), context.Background(), 0, &j.buf, nil)
+	_, final := m.inspect(j)
+	if !utf8.ValidString(final) || strings.Count(final, "[output") != 1 || !strings.Contains(final, "[bash exit=0 truncated=true]") {
+		t.Fatal("completed output split a rune or repeated the truncation warning")
 	}
 }

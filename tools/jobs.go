@@ -264,7 +264,8 @@ func (m *JobManager) inspect(j *shellJob) (JobInfo, string) {
 	m.mu.Lock()
 	info, result := j.info, j.result
 	m.mu.Unlock()
-	if info.Status == "running" || info.Status == "stopping" {
+	live := info.Status == "running" || info.Status == "stopping"
+	if live {
 		result = j.buf.String()
 	}
 	// UI and repeated model polls stay small. Retention is the same 1 MiB prefix
@@ -277,7 +278,7 @@ func (m *JobManager) inspect(j *shellJob) (JobInfo, string) {
 		}
 		result = "[earlier output omitted from this view]\n" + result[cut:]
 	}
-	if j.buf.Truncated() {
+	if live && j.buf.Truncated() {
 		result += "\n[output retention truncated at 1 MiB]"
 	}
 	return info, result

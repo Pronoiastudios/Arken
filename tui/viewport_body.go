@@ -87,11 +87,10 @@ func (m *mainScreen) renderBody() string {
 		c := m.cachedItem(it, id)
 		cache[id] = c
 		rendered := c.text
-		if kind != kindUser {
-			rendered = trimBlockEdges(rendered)
-			if rendered == "" {
-				return
-			}
+		// cachedItem has already trimmed before wrapping. Every visual
+		// row, including wrapped spaces, owns a row of selection metadata.
+		if kind != kindUser && rendered == "" {
+			return
 		}
 		height := lipgloss.Height(rendered)
 		if height < 1 {

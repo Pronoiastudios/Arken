@@ -701,3 +701,15 @@ func TestLiveReasoningFoldsOnlyFromTheArrow(t *testing.T) {
 		t.Fatal("live arrow click left the block open")
 	}
 }
+
+func TestWrappedSpacesKeepFollowingRowMap(t *testing.T) {
+	app, _, _ := routedMain(t)
+	m := app.main
+	m.vp.SetWidth(8)
+	m.items = []item{{id: "first", kind: kindOutcome, text: "123456  "}, {id: "second", kind: kindTool, text: "read", open: true, result: "body"}}
+	m.renderBody()
+	l := m.layout
+	if len(l.lines) != len(l.soft) || len(l.lines) != len(l.insets) || l.insets[l.blocks[1].start+2] != 4 {
+		t.Fatalf("wrapped edge shifted tool content: %q, insets %v", l.plain, l.insets)
+	}
+}

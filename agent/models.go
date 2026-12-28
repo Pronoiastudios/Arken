@@ -257,75 +257,57 @@ func (a *Agent) contextWindow(ctx context.Context, model ...string) int64 {
 	a.windowMu.Lock()
 	window := a.windows[modelID]
 	fetchedAt := a.windowsFetched[modelID]
-	cachePath := a.modelsCache
-	a.windowMu.Unlock()
-	if window > 0 && (fetchedAt.IsZero() || time.Since(fetchedAt) < modelsCacheTTL) {
+	retry, failed := a.windowRetry[modelID]
+	if !failed && window > 0 && (fetchedAt.IsZero() || time.Since(fetchedAt) < modelsCacheTTL) {
+		a.windowMu.Unlock()
 		return window
 	}
-	// Network waits must not hold the mutex used by the UI's cached reads.
-	info := loadModelInfo(ctx, a.catalogClient(), a.sys.baseURL, modelID, cachePath)
-	if ctx.Err() != nil {
-		return info.ContextLength
+	if time.Now().Before(retry) {
+		a.windowMu.Unlock()
+		if window > 0 {
+			return window
+		}
+		return fallbackContextWindow
 	}
-	a.windowMu.Lock()
-	defer a.windowMu.Unlock()
-	if info.fetched && cachePath != "" {
-		_ = writeWindowCache(cachePath, modelID, info.ContextLength)
-	}
-	if !info.fallback {
-		a.windows[modelID] = info.ContextLength
-		a.windowsFetched[modelID] = info.FetchedAt
-	}
-	return info.ContextLength
-}
-
-func loadContextWindow(ctx context.Context, baseURL, modelID, cachePath string) int64 {
-	info := loadModelInfo(ctx, metadataClient, baseURL, modelID, cachePath)
-	return info.ContextLength
-}
-
-func loadModelInfo(ctx context.Context, client *http.Client, baseURL, modelID, cachePath string) modelInfo {
-	var cl int64
-	var stale *windowCache
-	if cachePath != "" {
-		if caches := readWindowCaches(cachePath); caches != nil {
-			if c, ok := caches[modelID]; ok {
-				if time.Since(c.FetchedAt) < modelsCacheTTL && c.ContextLength > 0 {
-					return c.modelInfo()
-				}
-				stale = &c
-				cl = c.ContextLength
+	cache := readWindowCacheFile(a.modelsCache)
+	if cache != nil {
+		entry := cache.Models[modelID]
+		if entry.ContextLength > 0 {
+			window, fetchedAt = entry.ContextLength, entry.FetchedAt
+			// Earlier versions wrote length-only entries independently of
+			// the catalog. Keep these for offline use, but refresh them.
+			if cache.ReasoningVersion == reasoningCacheVersion && !cache.CatalogFetchedAt.IsZero() &&
+				!fetchedAt.After(cache.CatalogFetchedAt) && time.Since(fetchedAt) < modelsCacheTTL {
+				a.windows[modelID], a.windowsFetched[modelID] = window, fetchedAt
+				a.windowMu.Unlock()
+				return window
 			}
 		}
 	}
-	info, err := fetchModelInfo(ctx, client, baseURL, modelID)
-	if err == nil && info.ContextLength > 0 {
-		return info
-	}
-	if stale != nil && cl > 0 {
-		return stale.modelInfo()
-	}
-	return modelInfo{ContextLength: fallbackContextWindow, fallback: true}
-}
+	a.windowMu.Unlock()
 
-type modelInfo struct {
-	fetched       bool
-	fallback      bool
-	FetchedAt     time.Time
-	ContextLength int64
-}
-
-func fetchModelInfo(ctx context.Context, client *http.Client, baseURL, modelID string) (modelInfo, error) {
-	models, err := fetchModelCatalog(ctx, client, baseURL, "")
-	if err != nil {
-		return modelInfo{}, err
+	// Use the same authenticated refresh and complete cache as the picker.
+	// Never hold the UI's read lock over the network.
+	a.refreshCatalog(ctx)
+	a.windowMu.Lock()
+	defer a.windowMu.Unlock()
+	if fresh := a.windows[modelID]; fresh > 0 && a.windowRetry[modelID].IsZero() && time.Since(a.windowsFetched[modelID]) < modelsCacheTTL {
+		return fresh
 	}
-	for _, model := range models {
-		if model.ID == modelID {
-			return modelInfo{ContextLength: model.ContextLength, fetched: true, FetchedAt: time.Now().UTC()}, nil
+	if ctx.Err() == nil {
+		// Back off without changing the age of stale data or persisting a guess.
+		a.windowRetry[modelID] = time.Now().Add(time.Minute)
+		if window > 0 {
+			a.windows[modelID] = window
+			// A length-only legacy lookup can have a recent timestamp
+			// without ever having confirmed model capabilities.
+			a.windowsFetched[modelID] = fetchedAt
 		}
 	}
-	return modelInfo{}, fmt.Errorf("model %q not found in provider catalog", modelID)
+	if window > 0 {
+		return window
+	}
+	return fallbackContextWindow
 }
 
 func fetchModelCatalog(ctx context.Context, source *http.Client, baseURL, apiKey string) ([]ModelInfo, error) {
@@ -392,22 +374,6 @@ func fetchModelCatalog(ctx context.Context, source *http.Client, baseURL, apiKey
 	return models, nil
 }
 
-func writeWindowCache(path, modelID string, cl int64) error {
-	cache := readWindowCacheFile(path)
-	if cache == nil {
-		cache = &windowCacheFile{Models: map[string]windowCache{}}
-	}
-	if cache.Models == nil {
-		cache.Models = map[string]windowCache{}
-	}
-	entry := cache.Models[modelID]
-	entry.Model = modelID
-	entry.ContextLength = cl
-	entry.FetchedAt = time.Now().UTC()
-	cache.Models[modelID] = entry
-	return writeWindowCacheFile(path, cache)
-}
-
 func writeModelCatalog(path string, models []ModelInfo) error {
 	fetchedAt := time.Now().UTC()
 	caches := make(map[string]windowCache, len(models))
@@ -448,10 +414,6 @@ func writeWindowCacheFile(path string, cache *windowCacheFile) error {
 	return os.Rename(f.Name(), path)
 }
 
-func (c windowCache) modelInfo() modelInfo {
-	return modelInfo{ContextLength: c.ContextLength, FetchedAt: c.FetchedAt}
-}
-
 func (c windowCache) publicInfo() ModelInfo {
 	return ModelInfo{
 		ID: c.Model, Name: c.Name, ContextLength: c.ContextLength,
@@ -479,14 +441,6 @@ func readWindowCacheFile(path string) *windowCacheFile {
 	return nil
 }
 
-func readWindowCaches(path string) map[string]windowCache {
-	cache := readWindowCacheFile(path)
-	if cache == nil {
-		return nil
-	}
-	return cache.Models
-}
-
 // ModelCatalog refreshes the OpenRouter catalogue and atomically replaces the
 // on-disk cache. If the network is unavailable it returns the last complete
 // catalogue as a stale-but-useful fallback alongside the refresh error.
@@ -496,7 +450,8 @@ func (a *Agent) ModelCatalog(ctx context.Context) ([]ModelInfo, error) {
 	if cache != nil && cache.ReasoningVersion == reasoningCacheVersion && !cache.CatalogFetchedAt.IsZero() && time.Since(cache.CatalogFetchedAt) < catalogCacheTTL {
 		models := catalogFromCache(cache)
 		for _, m := range models {
-			if m.ContextLength > 0 {
+			if m.ContextLength > 0 && !cache.Models[m.ID].FetchedAt.After(cache.CatalogFetchedAt) {
+				delete(a.windowRetry, m.ID)
 				a.windows[m.ID] = m.ContextLength
 				a.windowsFetched[m.ID] = cache.Models[m.ID].FetchedAt
 			}
@@ -506,7 +461,14 @@ func (a *Agent) ModelCatalog(ctx context.Context) ([]ModelInfo, error) {
 	}
 	a.windowMu.Unlock()
 
+	return a.refreshCatalog(ctx)
+}
+
+func (a *Agent) refreshCatalog(ctx context.Context) ([]ModelInfo, error) {
 	models, err := fetchModelCatalog(ctx, a.catalogClient(), a.sys.baseURL, a.sys.currentAPIKey())
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	a.windowMu.Lock()
 	defer a.windowMu.Unlock()
 	if err == nil {
@@ -514,6 +476,7 @@ func (a *Agent) ModelCatalog(ctx context.Context) ([]ModelInfo, error) {
 			if model.ContextLength > 0 {
 				a.windows[model.ID] = model.ContextLength
 				a.windowsFetched[model.ID] = time.Now().UTC()
+				delete(a.windowRetry, model.ID)
 			}
 		}
 		if a.modelsCache != "" {
@@ -530,7 +493,7 @@ func (a *Agent) ModelCatalog(ctx context.Context) ([]ModelInfo, error) {
 	return nil, err
 }
 
-func (a *Agent) RecentModels() []string {
+func (a *Agent) RecentModels() ([]string, int) {
 	return a.store.RecentModels(a.cfg.DefaultModel)
 }
 

@@ -143,7 +143,7 @@ func (m mainScreen) layoutFooter() footerLayout {
 	row := left + layout.row
 	// Use spare space only. Never move a control or displace session details
 	// to advertise the shortcut, and hide it where Tab cannot toggle Discuss.
-	if !controls && !m.streaming && m.editorAvailable() && m.svc.A.ResearchMode() && !m.svc.IsAnyBusy() {
+	if !controls && !m.streaming && m.editorAvailable() && m.svc.SessionResearch(m.sessID) && !m.svc.IsAnyBusy() {
 		hint := footerDot + dim.Render("Tab")
 		if lipgloss.Width(row+hint)+gap+spendW <= usable {
 			row += hint
@@ -236,7 +236,7 @@ func (m mainScreen) stateCluster(controls bool) string {
 			" " + dim.Render(elapsed)
 		parts = append(parts, cluster)
 	}
-	if m.svc.A.ResearchMode() {
+	if m.svc.SessionResearch(m.sessID) {
 		parts = append(parts, amber.Render("[discuss]"))
 	}
 	if len(parts) == 0 {

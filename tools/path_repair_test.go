@@ -99,8 +99,68 @@ func TestUnresolvableProtectionDoesNotSilentlyDisableFloor(t *testing.T) {
 	if _, err := sandboxedBashCommand(context.Background(), "true"); err == nil {
 		t.Fatal("unresolvable protected root silently disabled Bash protection")
 	}
+	glob := r.Execute(context.Background(), "glob", mustJSON(t, map[string]string{"pattern": "**"}))
+	if !glob.IsError || !strings.Contains(glob.Content, "protect") {
+		t.Fatalf("protection failure hidden: %+v", glob)
+	}
 	got := r.Execute(context.Background(), "read", mustJSON(t, map[string]string{"path": filepath.Join(dir, "missing")}))
 	if !got.IsError || !strings.Contains(got.Content, "protect") {
 		t.Fatalf("invalid floor was not explicit: %+v", got)
+	}
+}
+
+func TestBashNestedAndFutureMasks(t *testing.T) {
+	dir := t.TempDir()
+	setRegistryDir(t, NewRegistry(), dir)
+	parent, child := filepath.Join(dir, "one"), filepath.Join(dir, "one", "two")
+	if err := os.MkdirAll(child, 0700); err != nil {
+		t.Fatal(err)
+	}
+	futureDir := filepath.Join(dir, "future")
+	if err := os.Mkdir(futureDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(dir, "alias")
+	if err := os.Symlink("future/new", alias); err != nil {
+		t.Fatal(err)
+	}
+	setProtectedRoots([]string{child, alias, parent, parent})
+	if _, blocked := protectedRoot(filepath.Join(futureDir, "new", "file")); !blocked {
+		t.Fatal("dangling link target unprotected")
+	}
+	out, err := runBash(context.Background(), mustJSON(t, map[string]string{
+		"command": "test ! -e one/two && ! mkdir future/new 2>/dev/null && printf ok",
+	}))
+	if out != "ok" || err != nil {
+		t.Fatalf("sandbox masks: %q %v", out, err)
+	}
+	if _, err := os.Lstat(filepath.Join(futureDir, "new")); !os.IsNotExist(err) {
+		t.Fatal("sandbox created a host placeholder")
+	}
+}
+
+func TestGlobReportsUnreadableSubtree(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("requires directory permissions")
+	}
+	dir := t.TempDir()
+	setRegistryDir(t, NewRegistry(), dir)
+	if err := os.WriteFile(filepath.Join(dir, "kept.txt"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	locked := filepath.Join(dir, "locked")
+	if err := os.Mkdir(locked, 0000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(locked, 0700) })
+	search := func(pattern string) (string, error) {
+		return runGlob(context.Background(), mustJSON(t, map[string]string{"pattern": pattern}))
+	}
+	out, err := search("**/*.txt")
+	if err != nil || !strings.Contains(out, "kept.txt") || !strings.Contains(out, "incomplete") {
+		t.Fatalf("lost matches or warning: %q %v", out, err)
+	}
+	if _, err := search("locked/*.txt"); err == nil {
+		t.Fatal("unreadable root reported success")
 	}
 }

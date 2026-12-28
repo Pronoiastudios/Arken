@@ -442,3 +442,58 @@ func TestRenderContextPreservesImageOrderWithCaptions(t *testing.T) {
 		t.Fatalf("caption order wrong: %q, want %q", msgs[0].Content, want)
 	}
 }
+
+func TestStagedImageCleanupKeepsUserFiles(t *testing.T) {
+	for _, action := range []string{"snapshot", "clear", "shutdown", "replacement"} {
+		t.Run(action, func(t *testing.T) {
+			a, st := repairAgent(t)
+			meta, err := st.Create(t.TempDir(), "staged")
+			if err != nil {
+				t.Fatal(err)
+			}
+			owned := writeTestPNG(t, t.TempDir())
+			paste := writeTestPNG(t, t.TempDir())
+			info, err := os.Stat(paste)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := a.AttachImage(meta.ID, owned); err != nil {
+				t.Fatal(err)
+			}
+			if err := a.AttachStagedImage(meta.ID, paste, info); err != nil {
+				t.Fatal(err)
+			}
+			switch action {
+			case "snapshot":
+				images, err := a.preparePendingImages(meta.ID)
+				if err != nil || len(images) != 2 {
+					t.Fatalf("snapshots %v %v", images, err)
+				}
+				if err := checkImage(images[1]); err != nil {
+					t.Fatal(err)
+				}
+			case "clear":
+				a.ClearImages(meta.ID)
+			case "shutdown":
+				if err := NewService(a).Shutdown(); err != nil {
+					t.Fatal(err)
+				}
+			case "replacement":
+				if err := os.Rename(writeTestPNG(t, t.TempDir()), paste); err != nil {
+					t.Fatal(err)
+				}
+				a.ClearImages(meta.ID)
+				if err := checkImage(paste); err != nil {
+					t.Fatal("deleted unrelated replacement")
+				}
+				return
+			}
+			if _, err := os.Stat(paste); !os.IsNotExist(err) {
+				t.Fatal("staging file leaked")
+			}
+			if err := checkImage(owned); err != nil {
+				t.Fatal("original file removed")
+			}
+		})
+	}
+}

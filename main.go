@@ -77,13 +77,9 @@ func startupPrompt(prompt, instructionsPath string) (string, error) {
 	if instructionsPath == "" {
 		return prompt, nil
 	}
-	raw, err := os.ReadFile(instructionsPath)
+	instructions, err := agent.ReadInstruction(instructionsPath)
 	if err != nil {
 		return "", fmt.Errorf("instructions_file: could not read %s: %w", instructionsPath, err)
-	}
-	instructions := string(raw)
-	if strings.TrimSpace(instructions) == "" {
-		return "", fmt.Errorf("instructions_file: %s is empty", instructionsPath)
 	}
 	return prompt + "\n\n" + instructions, nil
 }
@@ -147,6 +143,7 @@ func main() {
 		}
 	}
 
+	floor := tools.PathFloor(cfg.ProtectedPaths)
 	basePrompt, err := builtInPrompt(interactive)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -177,13 +174,14 @@ func main() {
 	if !interactive {
 		wsTool = tools.WebSearchOnly(wsTool)
 	}
+	defer stopWebsearch()
 	if err := reg.Register(wsTool); err != nil {
 		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		exitCode = 1
+		return
 	}
-	defer stopWebsearch()
 
-	reg.SetFloor(tools.PathFloor(cfg.ProtectedPaths))
+	reg.SetFloor(floor)
 	defer reg.Jobs().Close()
 
 	out, errOut := cliOutput(os.Stdout), cliOutput(os.Stderr)
@@ -194,8 +192,7 @@ func main() {
 	if interactive {
 		if err := tui.Run(cfg, store, ag); err != nil {
 			fmt.Fprintln(os.Stderr, "arken:", err)
-			stopWebsearch()
-			os.Exit(1)
+			exitCode = 1
 		}
 		return
 	}
@@ -273,9 +270,10 @@ func main() {
 		sessID = meta.ID
 		if _, err := ag.EnsureSessionCWD(sessID); err != nil {
 			fmt.Fprintln(errOut, "could not restore session folder:", err)
-			os.Exit(1)
+			exitCode = 1
+			return
 		}
-		fmt.Printf("[resumed %q | piped discuss mode]\n", meta.Title)
+		fmt.Fprintf(out, "[resumed %q (%s) | piped discuss mode]\n", meta.Title, sessID)
 	}
 
 	// A pipe's blocking read need not wake when its descriptor is closed by
@@ -472,7 +470,7 @@ func main() {
 			found := false
 			for i := len(path) - 1; i >= 0; i-- {
 				e := path[i]
-				if e.Type == session.EntryMessage && e.Message != nil && e.Message.Role == "assistant" {
+				if e.Type == session.EntryMessage && e.Message != nil && e.Message.Role == "assistant" && strings.TrimSpace(e.Message.Text) != "" {
 					fmt.Fprintln(out, e.Message.Text)
 					found = true
 					break

@@ -23,9 +23,10 @@ type modelDef struct {
 }
 
 type catalogMsg struct {
-	models []agent.ModelInfo
-	recent []string
-	err    error
+	models  []agent.ModelInfo
+	recent  []string
+	skipped int
+	err     error
 }
 
 type modelPicker struct {
@@ -70,7 +71,7 @@ func (p modelPicker) loadCatalog() tea.Cmd {
 	return func() tea.Msg {
 		msg := loadCatalog(p.ag)().(catalogMsg)
 		if p.ag != nil {
-			msg.recent = p.ag.RecentModels()
+			msg.recent, msg.skipped = p.ag.RecentModels()
 		}
 		return msg
 	}
@@ -128,6 +129,12 @@ func (p *modelPicker) applyCatalog(msg catalogMsg) {
 				p.catalogErr = "OpenRouter unavailable · showing configured and current models"
 			}
 		}
+	}
+	if msg.skipped > 0 {
+		if p.catalogErr != "" {
+			p.catalogErr += "\n"
+		}
+		p.catalogErr += fmt.Sprintf("Recent models incomplete · skipped %d unreadable session(s)", msg.skipped)
 	}
 }
 

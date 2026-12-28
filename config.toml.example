@@ -40,7 +40,8 @@ default_model = "openrouter/free"
 
 # Optional text appended to the built-in system message on startup.
 # Any filename works. Use an absolute path or ~/ and restart after edits.
-# A missing, unreadable or empty file stops startup. In the terminal,
+# Choose a nonblank UTF-8 file outside protected_paths (up to 1 MiB).
+# A missing or invalid file stops startup. In the terminal,
 # :instructions can change the selection for an individual conversation.
 # instructions_file = "~/my-instructions.md"
 

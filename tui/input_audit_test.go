@@ -259,3 +259,24 @@ func TestInstructionsBrowseSymlinkRoot(t *testing.T) {
 		t.Fatalf("cannot browse explicit directory: %+v", batch)
 	}
 }
+
+func TestHomePathsInPickers(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home+"/")
+	p := instructionPicker{home: userHome(), files: []string{filepath.Join(home, "note")}}
+	p.filter("~/note")
+	if p.short(p.selected()) != "~/note" {
+		t.Fatal("trailing HOME slash broke matching")
+	}
+	t.Setenv("HOME", "")
+	p.home = userHome()
+	p.filter("~/note")
+	if p.err == "" || p.selected() != "" || p.directPath() != "" {
+		t.Fatal("missing HOME resolved a different path")
+	}
+	b := folderBrowser{home: userHome(), current: "/"}
+	n := newflow{dir: b.displayPath()}
+	if n.resolvedPath() != "/" {
+		t.Fatal("root cannot be selected without HOME")
+	}
+}

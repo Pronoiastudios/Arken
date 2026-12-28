@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"image"
 	"image/color"
 	"image/png"
@@ -8,9 +9,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"harness/agent"
 	"harness/session"
+	"harness/tools"
 
 	tea "charm.land/bubbletea/v2"
 )
@@ -275,5 +278,82 @@ func TestPromptTextAndRecalledCursor(t *testing.T) {
 	step(keyPress(tea.KeyUp, 0))
 	if !strings.Contains(stripANSI(m.main.input.View()), "last") {
 		t.Fatal("history recall hid the insertion point")
+	}
+}
+
+func TestReopenRetiresEventReader(t *testing.T) {
+	app, _, id := routedMain(t)
+	receive := app.main.pump()
+	// Hold a completed batch across navigation, then let its old command
+	// return after the reopened screen has already subscribed.
+	op := app.svc.BeginMaintenance(id)
+	op.Finish(nil, "")
+	old := receive()
+	app.applyNav(navMsg{to: screenMain, sess: id})
+	wait := app.main.pump()
+	current := app.main.reader
+	app.main, _ = app.main.Update(old)
+	if app.main.reader != current || app.main.pump() != nil {
+		t.Fatal("late batch released a new subscription")
+	}
+	// A reader blocked with no events must also exit on replacement.
+	done := make(chan tea.Msg, 1)
+	go func() { done <- wait() }()
+	app.applyNav(navMsg{to: screenMain, sess: id})
+	select {
+	case msg := <-done:
+		if msg != nil {
+			t.Fatal("retired reader delivered a batch")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("abandoned reader still waiting for events")
+	}
+}
+
+func TestPickerRejoinsRunningJobAnimation(t *testing.T) {
+	app, a, id := routedMain(t)
+	jobs := a.Jobs()
+	defer jobs.Close()
+	if _, err := jobs.Run(tools.WithJobSession(context.Background(), id), []byte("{\"command\":\"sleep 30\",\"background\":true}")); err != nil {
+		t.Fatal(err)
+	}
+	tick := app.main.startAnimation()
+	if tick == nil {
+		t.Fatal("no initial job tick")
+	}
+	app.applyNav(navMsg{to: screenResume, from: screenMain})
+	app.updateActive(tick())
+	app.applyNav(navMsg{to: screenMain})
+	tick = app.main.startAnimation()
+	if tick == nil {
+		t.Fatal("job clock frozen after returning")
+	}
+	app.updateActive(tick())
+	if app.main.animFrame == 0 {
+		t.Fatal("job spinner did not advance")
+	}
+}
+
+func TestComposedEnterNeverConfirmsDialog(t *testing.T) {
+	app, _, _ := routedMain(t)
+	m := app.main
+	enter := tea.KeyPressMsg{Code: 'e', Text: "enter"}
+	m.perm = &permDialog{tool: "write", cursor: 1, reply: make(chan bool, 1)}
+	m, _ = m.Update(enter)
+	if m.perm == nil || len(m.perm.reply) != 0 {
+		t.Fatal("composed text answered permission")
+	}
+	m.perm = nil
+	m.labelMode = true
+	m, _ = m.Update(enter)
+	if !m.labelMode || m.label != "enter" {
+		t.Fatal("composed text submitted label")
+	}
+	m.labelMode = false
+	m.at = atState{active: true, files: []string{"enter.txt"}}
+	m.at.finder.apply(m.at.files)
+	m, _ = m.Update(enter)
+	if !m.at.active || m.at.finder.query != "enter" {
+		t.Fatal("text selected file instead of filtering")
 	}
 }

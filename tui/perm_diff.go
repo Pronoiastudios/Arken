@@ -16,16 +16,18 @@ import (
 // file, how much, how dangerous — then the capped removed/added blocks.
 // Stats stay exact even when bodies are capped.
 type permFileChange struct {
-	verb          string // "Edit" or "Write"
-	path          string
-	oldTotal      int
-	newTotal      int
-	oldLines      []string
-	newLines      []string
-	replaceAll    bool
-	fullOverwrite bool
-	finalNewline  bool
-	omitted       int
+	verb               string // "Edit" or "Write"
+	path               string
+	oldTotal           int
+	newTotal           int
+	oldLines           []string
+	newLines           []string
+	replaceAll         bool
+	fullOverwrite      bool
+	finalNewline       bool
+	matchNewline       bool
+	replacementNewline bool
+	omitted            int
 }
 
 // permChangeForDialog prefers structured args (no marker collisions with
@@ -66,60 +68,23 @@ func buildPermChange(tool, path, oldText, newText string, replaceAll, fullOverwr
 	if tool == "write" {
 		verb = "Write"
 	}
-	oldTotal := permCountLines(oldText)
-	newTotal := permCountLines(newText)
+	oldLines, omitOld := tools.PermissionLines(oldText)
+	newLines, omitNew := tools.PermissionLines(newText)
 	finalNewline := tool == "write" && strings.HasSuffix(newText, "\n")
-	if finalNewline {
-		newText = strings.TrimSuffix(newText, "\n")
-	}
-	oldCapped, omitOld := permCapLines(oldText)
-	newCapped, omitNew := permCapLines(newText)
-	newLines := permSplitLines(newCapped)
-	if finalNewline && newText == "" {
-		newLines = []string{""}
-	}
 	return &permFileChange{
-		verb:          verb,
-		path:          path,
-		oldTotal:      oldTotal,
-		newTotal:      newTotal,
-		oldLines:      permSplitLines(oldCapped),
-		newLines:      newLines,
-		replaceAll:    replaceAll,
-		fullOverwrite: fullOverwrite,
-		finalNewline:  finalNewline,
-		omitted:       omitOld + omitNew,
+		verb:               verb,
+		path:               path,
+		oldTotal:           len(oldLines) + omitOld,
+		newTotal:           len(newLines) + omitNew,
+		oldLines:           oldLines,
+		newLines:           newLines,
+		replaceAll:         replaceAll,
+		fullOverwrite:      fullOverwrite,
+		finalNewline:       finalNewline,
+		matchNewline:       !fullOverwrite && strings.HasSuffix(oldText, "\n"),
+		replacementNewline: !fullOverwrite && strings.HasSuffix(newText, "\n"),
+		omitted:            omitOld + omitNew,
 	}
-}
-
-// permCapLines mirrors tools capPermText so arg-backed rendering caps the
-// same way as the approval text. Keep the two in sync.
-func permCapLines(s string) (string, int) {
-	const maxLines = 60
-	const maxChars = 4000
-	lines := strings.Split(s, "\n")
-	omitted := 0
-	if len(lines) > maxLines {
-		omitted = len(lines) - maxLines
-		lines = lines[:maxLines]
-		s = strings.Join(lines, "\n")
-	}
-	if len(s) > maxChars {
-		cut := s[:maxChars]
-		if i := strings.LastIndex(cut, "\n"); i >= 0 {
-			cut = cut[:i]
-		}
-		omitted += permCountLines(s[len(cut):])
-		s = cut
-	}
-	return s, omitted
-}
-
-func permCountLines(s string) int {
-	if s == "" {
-		return 0
-	}
-	return strings.Count(strings.TrimSuffix(s, "\n"), "\n") + 1
 }
 
 func permSplitLines(s string) []string {
@@ -165,6 +130,8 @@ func parsePermText(tool, text string) (*permFileChange, bool) {
 			c.fullOverwrite = true
 		}
 		c.finalNewline = tool == "write" && strings.Contains(rest, "final newline")
+		c.matchNewline = strings.Contains(rest, "match ends in newline")
+		c.replacementNewline = strings.Contains(rest, "replacement ends in newline")
 	} else {
 		c.path = strings.TrimSpace(header)
 	}
@@ -291,6 +258,12 @@ func permDiffRows(change *permFileChange, width int) []string {
 	var rows []string
 	if change.finalNewline {
 		rows = append(rows, dim.Render("Final newline present"))
+	}
+	if change.matchNewline {
+		rows = append(rows, dim.Render("Match ends in newline"))
+	}
+	if change.replacementNewline {
+		rows = append(rows, dim.Render("Replacement ends in newline"))
 	}
 	for _, l := range change.oldLines {
 		rows = append(rows, wrapPermCode(l, "- ", permRemoved, inner)...)

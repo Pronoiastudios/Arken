@@ -45,35 +45,56 @@ func absPath(p string) string {
 	return filepath.Join(execDir(), p)
 }
 
-// Canonicalization resolves path aliases, not inode/hard-link aliases. The
-// EvalSymlinks -> protectedRoot -> open sequence does not pin directories against
-// a concurrent process swapping them; see docs/DESIGN.md for the path-based boundary.
+// Canonicalization resolves path aliases, not inode/hard-link aliases.
+// Check and open are separate operations. See docs/DESIGN.md for the
+// path-based boundary against concurrent replacements.
 func canonicalPath(path string) (string, error) {
 	abs, err := filepath.Abs(absPath(path))
 	if err != nil {
 		return "", err
 	}
-	abs = filepath.Clean(abs)
-	cur := abs
-	var tail []string
-	for {
-		resolved, err := filepath.EvalSymlinks(cur)
-		if err == nil {
-			for i := len(tail) - 1; i >= 0; i-- {
-				resolved = filepath.Join(resolved, tail[i])
-			}
-			return filepath.Clean(resolved), nil
+	// Follow links even when their final target doesn't exist yet. Resolve
+	// ".." in link text only after following any preceding links.
+	cur := "/"
+	parts := strings.Split(abs, "/")
+	links := 0
+	for len(parts) != 0 {
+		part := parts[0]
+		parts = parts[1:]
+		switch part {
+		case "", ".":
+			continue
+		case "..":
+			cur = filepath.Dir(cur)
+			continue
 		}
-		if !errors.Is(err, os.ErrNotExist) {
+		next := filepath.Join(cur, part)
+		info, err := os.Lstat(next)
+		if errors.Is(err, os.ErrNotExist) || (err == nil && info.Mode()&os.ModeSymlink == 0) {
+			cur = next
+			continue
+		}
+		if err != nil {
 			return "", err
 		}
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			return abs, nil
+		links++
+		if links > 40 {
+			return "", fmt.Errorf("too many symbolic links in %s", path)
 		}
-		tail = append(tail, filepath.Base(cur))
-		cur = parent
+		target, err := os.Readlink(next)
+		if err != nil {
+			return "", err
+		}
+		if filepath.IsAbs(target) {
+			cur = "/"
+		}
+		parts = append(strings.Split(target, "/"), parts...)
 	}
+	return cur, nil
+}
+
+func underRoot(path, root string) bool {
+	return path == root || strings.HasPrefix(path, strings.TrimSuffix(root, "/")+"/")
 }
 
 func setProtectedRoots(paths []string) {
@@ -108,7 +129,7 @@ func protectedRoot(path string) (string, bool) {
 		return "unresolvable path: " + path, true
 	}
 	for _, root := range protectedState.roots {
-		if resolved == root || strings.HasPrefix(resolved, strings.TrimRight(root, string(filepath.Separator))+string(filepath.Separator)) {
+		if underRoot(resolved, root) {
 			return root, true
 		}
 	}
@@ -120,6 +141,12 @@ func protectedRoot(path string) (string, bool) {
 // directory rather than walking it and filtering the results afterward.
 func IsPathProtected(path string) (root string, blocked bool) {
 	return protectedRoot(path)
+}
+
+func protectionError() error {
+	protectedState.mu.RLock()
+	defer protectedState.mu.RUnlock()
+	return protectedState.err
 }
 
 func protectedRoots() ([]string, error) {

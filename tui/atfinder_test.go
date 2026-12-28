@@ -245,3 +245,17 @@ func TestAtFinderLongQueryFitsAndEscPreservesDraft(t *testing.T) {
 		t.Fatal("canceling reference search damaged the draft")
 	}
 }
+
+func TestFinderReportsUnavailableProtection(t *testing.T) {
+	dir := t.TempDir()
+	loop := filepath.Join(dir, "loop")
+	if err := os.Symlink(loop, loop); err != nil {
+		t.Fatal(err)
+	}
+	tools.PathFloor([]string{loop})
+	t.Cleanup(func() { tools.PathFloor(nil) })
+	m := mainScreen{at: scanFolder(dir), width: 80, height: 30}
+	if !strings.Contains(m.renderAt(), "search unavailable") || len(m.at.files) != 0 {
+		t.Fatal("invalid protection appeared as an ordinary empty search")
+	}
+}

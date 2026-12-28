@@ -356,3 +356,25 @@ func TestCommandPopupPermissionAndPaste(t *testing.T) {
 		t.Fatal("popup dismissal canceled the turn or lost the command")
 	}
 }
+
+func TestYoloUsesOpenSessionMode(t *testing.T) {
+	for _, discuss := range []bool{false, true} {
+		root, ag, id := routedMain(t)
+		if err := ag.InitFreshResearch(id, discuss); err != nil {
+			t.Fatal(err)
+		}
+		ag.SetSessionResearch("other", !discuss)
+		m := root.main
+		if strings.Contains(stripANSI(m.footer()), "[discuss]") != discuss {
+			t.Fatal("other session changed footer")
+		}
+		m, _ = typeCommand(m, ":yolo")
+		if strings.Contains(stripANSI(m.View()), "Leave Discuss") != discuss {
+			t.Fatal("wrong session in confirmation")
+		}
+		m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+		if !m.svc.Yolo(id) || m.svc.SessionResearch(id) || m.svc.SessionResearch("other") != !discuss {
+			t.Fatal("wrong session mode after confirmation")
+		}
+	}
+}

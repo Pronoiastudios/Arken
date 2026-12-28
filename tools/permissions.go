@@ -34,6 +34,14 @@ var flooredPathTools = map[string]bool{
 func PathFloor(protected []string) FloorFunc {
 	setProtectedRoots(protected)
 	return func(tool string, args json.RawMessage) (blocked bool, reason string) {
+		// Glob prunes protected matches during traversal. A broken
+		// configuration is an error even before traversal can begin.
+		if tool == "glob" {
+			if err := protectionError(); err != nil {
+				return true, fmt.Sprintf("glob unavailable: %v", err)
+			}
+			return false, ""
+		}
 		if !flooredPathTools[tool] {
 			return false, ""
 		}

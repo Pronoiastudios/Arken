@@ -28,6 +28,7 @@ type atState struct {
 	files      []string
 	scan       *atScan
 	incomplete bool
+	blocked    bool
 }
 
 func (m mainScreen) atOpen() (mainScreen, tea.Cmd) {
@@ -51,6 +52,7 @@ type atBatchMsg struct {
 	scan             *atScan
 	files            []string
 	done, incomplete bool
+	blocked          bool
 }
 
 // Visit folders breadth-first, so files beside the user appear before
@@ -65,6 +67,9 @@ func (s *atScan) next() tea.Msg {
 			s.dir, s.dirs = s.dirs[0], s.dirs[1:]
 			path := filepath.Join(s.root, s.dir)
 			if _, blocked := tools.IsPathProtected(path); blocked {
+				if s.dir == "" {
+					batch.incomplete, batch.blocked = true, true
+				}
 				continue
 			}
 			stat := os.Lstat
@@ -136,6 +141,7 @@ func (m mainScreen) atBatch(batch atBatchMsg) (mainScreen, tea.Cmd) {
 
 func (state *atState) receive(batch atBatchMsg) tea.Cmd {
 	state.incomplete = state.incomplete || batch.incomplete
+	state.blocked = state.blocked || batch.blocked
 	state.files = append(state.files, batch.files...)
 	state.finder.addMatches(batch.files)
 	if batch.done {
@@ -233,7 +239,7 @@ func (m mainScreen) renderAt() string {
 	query := "@" + pickerPathText(m.at.finder.query)
 	rows := []string{popupHeader("Reference"), "", text.Render(visibleTail(query, pathWidth+2)), ""}
 	items := m.at.finder.items
-	if len(items) == 0 && m.at.scan == nil {
+	if len(items) == 0 && m.at.scan == nil && !m.at.incomplete {
 		rows = append(rows, dim.Render("no files match"))
 	}
 	shown := m.atRows()
@@ -256,6 +262,8 @@ func (m mainScreen) renderAt() string {
 	}
 	if m.at.scan != nil {
 		status = append(status, "searching…")
+	} else if m.at.blocked {
+		status = append(status, "search unavailable · check folder and protected paths")
 	} else if m.at.incomplete {
 		status = append(status, "some folders could not be read")
 	}

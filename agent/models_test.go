@@ -35,8 +35,8 @@ func TestContextMetadataAcceptsStringPricingAndCachesPerModel(t *testing.T) {
 	if got := ag.contextWindow(context.Background(), "model/a"); got != 100000 {
 		t.Fatalf("model/a cache was overwritten by model/b: %d", got)
 	}
-	if got := requests.Load(); got != 2 {
-		t.Fatalf("metadata requests = %d, want one per model", got)
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("metadata requests = %d, want one complete catalog", got)
 	}
 }
 
@@ -131,18 +131,16 @@ func TestHasActionableReasoningMatchesPickerRefusal(t *testing.T) {
 
 func TestDiskContextCacheKeepsMultipleModelsAndReadsLegacyShape(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "models.json")
-	if err := writeWindowCache(path, "model/a", 100000); err != nil {
+	if err := writeModelCatalog(path, []ModelInfo{{ID: "model/a", ContextLength: 100000}, {ID: "model/b", ContextLength: 200000}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeWindowCache(path, "model/b", 200000); err != nil {
-		t.Fatal(err)
-	}
-	caches := readWindowCaches(path)
-	if caches["model/a"].ContextLength != 100000 || caches["model/b"].ContextLength != 200000 {
-		t.Fatalf("multi-model disk cache lost an entry: %+v", caches)
-	}
-	if got := loadContextWindow(context.Background(), "http://not-needed.invalid", "model/a", path); got != 100000 {
-		t.Fatalf("fresh model/a disk cache = %d", got)
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits.Add(1); w.WriteHeader(503) }))
+	defer srv.Close()
+	a, _, _ := testAgent(t, srv)
+	a.SetModelsCachePath(path)
+	if a.contextWindow(context.Background(), "model/a") != 100000 || a.contextWindow(context.Background(), "model/b") != 200000 || hits.Load() != 0 {
+		t.Fatal("fresh catalog was lost or fetched again")
 	}
 
 	legacyPath := filepath.Join(t.TempDir(), "legacy.json")
@@ -150,7 +148,29 @@ func TestDiskContextCacheKeepsMultipleModelsAndReadsLegacyShape(t *testing.T) {
 	if err := os.WriteFile(legacyPath, b, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := loadContextWindow(context.Background(), "http://not-needed.invalid", "old/model", legacyPath); got != 64000 {
+	a.SetModelsCachePath(legacyPath)
+	if got := a.contextWindow(context.Background(), "old/model"); got != 64000 || hits.Load() != 1 {
 		t.Fatalf("legacy disk cache no longer reads: %d", got)
+	}
+}
+
+func TestStaleWindowOfflineBackoff(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits.Add(1); w.WriteHeader(503) }))
+	defer srv.Close()
+	a, _, _ := testAgent(t, srv)
+	path := filepath.Join(t.TempDir(), "models.json")
+	a.SetModelsCachePath(path)
+	stale := windowCache{Model: "test/model", ContextLength: 65000, FetchedAt: time.Now().Add(-2 * modelsCacheTTL)}
+	if err := writeWindowCacheFile(path, &windowCacheFile{Models: map[string]windowCache{"test/model": stale}}); err != nil {
+		t.Fatal(err)
+	}
+	for range 4 {
+		if got := a.contextWindow(context.Background()); got != 65000 {
+			t.Fatalf("lost offline window: %d", got)
+		}
+	}
+	if hits.Load() != 1 || !readWindowCacheFile(path).Models["test/model"].FetchedAt.Equal(stale.FetchedAt) {
+		t.Fatal("stale age changed or lookup repeated")
 	}
 }

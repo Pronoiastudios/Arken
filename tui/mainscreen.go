@@ -53,7 +53,7 @@ type mainScreen struct {
 	noticeScheduled time.Time
 
 	streaming        bool
-	pumping          bool
+	reader           *eventReader
 	maintenance      *agent.Maintenance
 	maintenanceKind  string
 	maintenanceStart time.Time
@@ -147,7 +147,7 @@ type mainScreen struct {
 	clicks       selectionClicks
 	edgeScroll   *selectionScroll
 	foldArmed    bool
-	animating    bool
+	animation    animationTickMsg
 	animFrame    int
 	cp           *commandPopup
 	jobs         *jobsPopup
@@ -168,6 +168,9 @@ func newMainScreen(cfg *config.Config, store *session.Store, svc *agent.Service,
 		// Keep the constructor's model identity so the footer never renders
 		// empty with a blanket effort refusal (Audit F2); the error is the
 		// notice instead of a silent "".
+		if m.model == "" {
+			m.model = svc.A.SessionModel(sessID)
+		}
 		m.setNotice(err.Error())
 	} else {
 		m.model, m.yolo = model, yolo

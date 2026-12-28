@@ -24,7 +24,7 @@ func saveAPIKeyTo(source, path, key string) error {
 	case errors.Is(err, os.ErrNotExist):
 		data = []byte("# Harness configuration\n")
 	default:
-		return fmt.Errorf("could not read %s: %w", path, err)
+		return fmt.Errorf("could not read %s: %w", source, err)
 	}
 	var parsed map[string]any
 	if err := toml.Unmarshal(data, &parsed); err != nil {

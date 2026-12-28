@@ -61,14 +61,14 @@ func TestStartupPromptRejectsInvalidConfiguredFile(t *testing.T) {
 	root := t.TempDir()
 	// Explicitly selected instructions must never disappear silently.
 	path := filepath.Join(root, "selected.md")
-	for _, contents := range []string{"missing", "", " \n\t"} {
+	for _, contents := range []string{"missing", "", " \n\t", "abc\x00", "\xff", strings.Repeat("x", (1<<20)+1)} {
 		if contents != "missing" {
 			if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
 				t.Fatal(err)
 			}
 		}
 		if _, err := startupPrompt("Built-in instructions.", path); err == nil || !strings.Contains(err.Error(), "instructions_file") {
-			t.Fatalf("invalid explicit instructions accepted (%q): %v", contents, err)
+			t.Fatalf("invalid explicit instructions accepted (%.30q): %v", contents, err)
 		}
 	}
 	if _, err := startupPrompt("Built-in instructions.", root); err == nil {

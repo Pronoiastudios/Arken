@@ -35,7 +35,7 @@ func runInstructions(m mainScreen) (mainScreen, tea.Cmd) {
 		m.setNotice(err.Error())
 		return m, nil
 	}
-	home, _ := os.UserHomeDir()
+	home := userHome()
 	p := &instructionPicker{before: choices, library: slices.Clone(choices.Library), checked: make(map[string]bool), home: home}
 	// Keep the configured default available after switching it off.
 	if path := m.cfg.InstructionsFile; path != "" && !slices.Contains(p.library, path) && slices.Contains(choices.Active.Paths, path) {
@@ -88,9 +88,14 @@ func (p *instructionPicker) filter(query string) tea.Cmd {
 	f := &p.find.finder
 	old := f.query
 	f.query = query
+	if strings.HasPrefix(query, "~/") && p.home == "" {
+		p.find = atState{finder: atFinder{query: query}}
+		p.err = "Home directory unavailable · use an absolute path"
+		return nil
+	}
 	if p.dir == "" {
 		if strings.HasPrefix(query, "~/") {
-			f.query = p.home + query[1:]
+			f.query = strings.TrimSuffix(p.home, "/") + query[1:]
 		}
 		f.apply(p.files)
 		f.query = query
@@ -113,7 +118,7 @@ func (p *instructionPicker) filter(query string) tea.Cmd {
 
 func (p *instructionPicker) directPath() string {
 	q := p.find.finder.query
-	if strings.HasPrefix(q, "~/") {
+	if p.home != "" && strings.HasPrefix(q, "~/") {
 		return filepath.Join(p.home, q[2:])
 	}
 	if filepath.IsAbs(q) {
@@ -230,8 +235,15 @@ func (m mainScreen) instructionKey(msg tea.KeyPressMsg) (mainScreen, tea.Cmd) {
 		}
 		return m, nil
 	}
-	p.err = ""
 	f := &p.find.finder
+	if p.home == "" && strings.HasPrefix(f.query, "~/") {
+		switch key {
+		case "esc", "backspace":
+		default:
+			return m, p.filter(f.query + printableKey(msg))
+		}
+	}
+	p.err = ""
 	path := p.selected()
 	switch key {
 	case "esc":

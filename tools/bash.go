@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -213,7 +215,7 @@ func (b *boundedCombinedBuffer) Write(p []byte) (int, error) {
 func (b *boundedCombinedBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return string(b.data)
+	return BytePrefix(string(b.data), bashOutputLimit)
 }
 
 func (b *boundedCombinedBuffer) Truncated() bool {
@@ -240,16 +242,51 @@ func sandboxedBashCommand(ctx context.Context, command string) (*exec.Cmd, error
 		"--proc", "/proc",
 		"--dev-bind", "/dev", "/dev",
 	}
+	var masks []string
+	isDir := make(map[string]bool)
 	for _, root := range roots {
-		info, statErr := os.Stat(root)
+		mask := root
+		info, statErr := os.Lstat(mask)
+		// Never create a placeholder on the host or leave a future path
+		// writable. Hide its nearest existing directory for this launch.
+		for os.IsNotExist(statErr) && mask != "/" {
+			mask = filepath.Dir(mask)
+			info, statErr = os.Lstat(mask)
+		}
 		if statErr != nil {
 			return nil, fmt.Errorf("bash is unavailable: cannot safely mask protected path %s: %w", root, statErr)
 		}
-		if info.IsDir() {
+		if info.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("bash is unavailable: protected path %s changed to a symbolic link", mask)
+		}
+		if mask != root {
+			cwd, err := canonicalPath(execDir())
+			if err != nil || underRoot(cwd, mask) {
+				return nil, fmt.Errorf("bash is unavailable: missing protected path %s would hide the working directory; create it or correct protected_paths", root)
+			}
+		}
+		if _, seen := isDir[mask]; !seen {
+			masks = append(masks, mask)
+			isDir[mask] = info.IsDir()
+		}
+	}
+	// Parents first. A read-only mask covers every descendant and prevents
+	// Bubblewrap from creating further mount points inside it.
+	sort.Slice(masks, func(i, j int) bool { return len(masks[i]) < len(masks[j]) })
+	var covered []string
+nextMask:
+	for _, root := range masks {
+		for _, parent := range covered {
+			if underRoot(root, parent) {
+				continue nextMask
+			}
+		}
+		if isDir[root] {
 			args = append(args, "--tmpfs", root, "--remount-ro", root)
 		} else {
 			args = append(args, "--ro-bind", "/dev/null", root)
 		}
+		covered = append(covered, root)
 	}
 	args = append(args, "--", "bash", "-o", "pipefail", "-c", command)
 	return exec.CommandContext(ctx, bwrap, args...), nil

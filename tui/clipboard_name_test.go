@@ -72,14 +72,14 @@ func TestSanitizeClipName(t *testing.T) {
 func TestWriteClipFileDisambiguates(t *testing.T) {
 	dir := t.TempDir()
 	data := testPNGBytes(t)
-	first, err := writeClipFile(dir, "shot", data)
+	first, _, err := writeClipFile(dir, "shot", data)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if filepath.Base(first) != "shot.png" {
 		t.Fatalf("first write = %q, want shot.png", first)
 	}
-	second, err := writeClipFile(dir, "shot", data)
+	second, _, err := writeClipFile(dir, "shot", data)
 	if err != nil {
 		t.Fatal(err)
 	}

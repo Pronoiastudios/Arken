@@ -11,8 +11,9 @@ import (
 
 // RecentModels reads only model and tree metadata, without retaining conversation
 // bodies. All branches count as past use; editing a title or moving the leaf does
-// not make a model recent. Unreadable sessions are skipped, as in List.
-func (s *Store) RecentModels(defaultModel string) []string {
+// not make a model recent. Return the number skipped so the picker can report incomplete history.
+func (s *Store) RecentModels(defaultModel string) ([]string, int) {
+	skipped := 0
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	latest := map[string]time.Time{}
@@ -20,12 +21,14 @@ func (s *Store) RecentModels(defaultModel string) []string {
 	for _, path := range paths {
 		f, err := os.Open(path)
 		if err != nil {
+			skipped++
 			continue
 		}
 		decoder := json.NewDecoder(f)
 		var header SessionHeader
 		if decoder.Decode(&header) != nil || header.Type != "session" || header.ID == "" {
 			f.Close()
+			skipped++
 			continue
 		}
 		model := header.Model
@@ -64,6 +67,7 @@ func (s *Store) RecentModels(defaultModel string) []string {
 		}
 		f.Close()
 		if err != io.EOF {
+			skipped++
 			continue
 		}
 		for id, when := range used {
@@ -82,5 +86,5 @@ func (s *Store) RecentModels(defaultModel string) []string {
 		}
 		return latest[ids[i]].After(latest[ids[j]])
 	})
-	return ids
+	return ids, skipped
 }

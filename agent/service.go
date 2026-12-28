@@ -167,6 +167,7 @@ func (s *Service) Shutdown() error {
 	}
 	s.mu.Unlock()
 	s.work.Wait()
+	s.A.discardStagedImages()
 	s.A.Jobs().Close()
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -311,7 +312,7 @@ func (s *Service) CancelTurn(sessID, turnID string) bool {
 }
 
 func (s *Service) Yolo(sessID string) bool {
-	research := s.sessionResearch(sessID)
+	research := s.SessionResearch(sessID)
 	s.permMu.Lock()
 	defer s.permMu.Unlock()
 	if research {
@@ -324,7 +325,7 @@ func (s *Service) SetYolo(sessID string, on bool) error {
 	if _, _, err := s.syncModelTrust(sessID); err != nil {
 		return err
 	}
-	if on && s.sessionResearch(sessID) {
+	if on && s.SessionResearch(sessID) {
 		return errors.New("turn discuss mode off before enabling yolo")
 	}
 	s.permMu.Lock()
@@ -333,8 +334,8 @@ func (s *Service) SetYolo(sessID string, on bool) error {
 	return nil
 }
 
-// Use the session's policy, not whichever session last activated the registry.
-func (s *Service) sessionResearch(sessID string) bool {
+// SessionResearch returns the session's policy, not whichever session last activated the registry.
+func (s *Service) SessionResearch(sessID string) bool {
 	s.A.researchMu.Lock()
 	on, known := s.A.researchBySess[sessID]
 	s.A.researchMu.Unlock()
@@ -486,7 +487,7 @@ func (s *Service) checkGated(ctx context.Context, tool string, args json.RawMess
 func (s *Service) acceptPermission(request *permissionWait) bool {
 	model, _, err := s.syncModelTrust(request.session)
 	if err != nil || model != request.model || s.researchBlocks(request.tool) ||
-		(request.tool == "bash" && s.sessionResearch(request.session)) {
+		(request.tool == "bash" && s.SessionResearch(request.session)) {
 		return false
 	}
 	s.mu.Lock()

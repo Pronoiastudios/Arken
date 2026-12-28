@@ -1,7 +1,6 @@
 package tools
 
 import (
-	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
@@ -14,11 +13,10 @@ func TestPDFCacheUsesConfiguredStorageAndRecreatesAfterRemoval(t *testing.T) {
 	t.Chdir(work)
 	w := newWebsearch("", "", "", true)
 	w.cacheDir = filepath.Join(t.TempDir(), "cache", "web")
-	u, _ := url.Parse("https://example.invalid/synthetic.pdf")
 	for i := 0; i < 2; i++ {
-		dest, _, _, dir, _, msg := w.writePDFCache(u, u, []byte("%PDF-synthetic"))
-		if msg != "" || dir != w.cacheDir || filepath.Dir(dest) != w.cacheDir {
-			t.Fatalf("wrong cache: %s %s", dest, msg)
+		dest, _, err := w.writePDFCache([]byte("%PDF-synthetic"))
+		if err != nil || filepath.Dir(dest) != w.cacheDir {
+			t.Fatalf("wrong cache: %s %v", dest, err)
 		}
 		if _, err := os.Stat(filepath.Join(work, "webcache")); !os.IsNotExist(err) {
 			t.Fatal("PDF polluted project folder")
@@ -28,7 +26,7 @@ func TestPDFCacheUsesConfiguredStorageAndRecreatesAfterRemoval(t *testing.T) {
 		}
 	}
 	setProtectedRoots([]string{w.cacheDir})
-	if _, _, _, _, _, msg := w.writePDFCache(u, u, []byte("%PDF-synthetic")); msg == "" {
+	if _, _, err := w.writePDFCache([]byte("%PDF-synthetic")); err == nil {
 		t.Fatal("configured cache bypassed protected paths")
 	}
 }

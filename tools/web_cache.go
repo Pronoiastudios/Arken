@@ -216,7 +216,7 @@ func (w *WebsearchTool) storeDownload(key string, final *url.URL, body []byte, m
 		media = detected
 	}
 	name := fmt.Sprintf("asset-%x.%s", sha256.Sum256(body), ext)
-	path, err := w.writeCacheFile(name, body)
+	path, info, err := w.writeCacheFile(name, body)
 	if err != nil {
 		return Result{}, err
 	}
@@ -228,48 +228,52 @@ func (w *WebsearchTool) storeDownload(key string, final *url.URL, body []byte, m
 	if evicted > 0 {
 		out += fmt.Sprintf("\n[Removed %d older cache files to stay within budget]", evicted)
 	}
-	info, err := os.Lstat(path)
-	if err != nil {
-		return Result{}, err
-	}
 	entry := fetchCacheEntry{out: out, image: attach, at: time.Now(), savedPath: path, savedDir: execDir(), savedInfo: info}
 	w.putFetchEntry(key, entry)
 	return entry.result(), nil
 }
 
-func (w *WebsearchTool) writeCacheFile(fname string, body []byte) (string, error) {
+func (w *WebsearchTool) writeCacheFile(fname string, body []byte) (string, os.FileInfo, error) {
 	dir := w.cacheDir
 	if dir == "" {
 		dir = filepath.Join(execDir(), "webcache")
 	}
 	dest := filepath.Join(dir, fname)
 	if root, blocked := protectedRoot(dest); blocked {
-		return "", fmt.Errorf("web refuses to save downloads under protected path %s", root)
+		return "", nil, fmt.Errorf("web refuses to save downloads under protected path %s", root)
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", fmt.Errorf("could not create web cache %s: %v", dir, err)
+		return "", nil, fmt.Errorf("could not create web cache %s: %v", dir, err)
 	}
 	tmp, err := os.CreateTemp(dir, ".download-*")
 	if err != nil {
-		return "", fmt.Errorf("could not save download: %v", err)
+		return "", nil, fmt.Errorf("could not save download: %v", err)
 	}
 	tmpName := tmp.Name()
 	if _, err := tmp.Write(body); err != nil {
 		tmp.Close()
 		os.Remove(tmpName)
-		return "", fmt.Errorf("could not save download: %v", err)
+		return "", nil, fmt.Errorf("could not save download: %v", err)
+	}
+	// Pin validation to the inode we wrote, before publishing it. A later
+	// replacement must invalidate this entry, even during PDF extraction.
+	info, err := tmp.Stat()
+	if err != nil {
+		tmp.Close()
+		os.Remove(tmpName)
+		return "", nil, fmt.Errorf("could not stat download: %w", err)
 	}
 	if err := tmp.Close(); err != nil {
 		os.Remove(tmpName)
-		return "", fmt.Errorf("could not save download: %v", err)
+		return "", nil, fmt.Errorf("could not save download: %v", err)
 	}
 	if root, blocked := protectedRoot(dest); blocked {
 		os.Remove(tmpName)
-		return "", fmt.Errorf("web refuses to save downloads under protected path %s", root)
+		return "", nil, fmt.Errorf("web refuses to save downloads under protected path %s", root)
 	}
 	if err := os.Rename(tmpName, dest); err != nil {
 		os.Remove(tmpName)
-		return "", fmt.Errorf("could not save download: %v", err)
+		return "", nil, fmt.Errorf("could not save download: %v", err)
 	}
-	return dest, nil
+	return dest, info, nil
 }

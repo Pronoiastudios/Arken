@@ -28,6 +28,9 @@ func TestCredentialDestinationAndRouteBoundary(t *testing.T) {
 		calls := 0
 		h := providerHandler(dummy, roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			calls++
+			if (r.Header.Get("X-OpenRouter-Metadata") == "enabled") != (tc.method == "POST") {
+				t.Fatal("routing diagnostics must be forwarded on chat requests only")
+			}
 			if r.URL.String() != "https://openrouter.ai"+tc.upstream || r.Host != "openrouter.ai" ||
 				r.Header.Get("Authorization") != "Bearer "+dummy || r.Header.Get("X-Forwarded-Host") != "" {
 				t.Fatal("wrong upstream destination, path, or credentials")
@@ -37,6 +40,7 @@ func TestCredentialDestinationAndRouteBoundary(t *testing.T) {
 		req := httptest.NewRequest(tc.method, "http://untrusted.invalid"+tc.request, nil)
 		req.Header.Set("Authorization", "Bearer caller-chosen")
 		req.Header.Set("X-Forwarded-Host", "untrusted.invalid")
+		req.Header.Set("X-OpenRouter-Metadata", "enabled")
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, req)
 		if w.Code != tc.status || (calls == 1) != (tc.upstream != "") || bytes.Contains(w.Body.Bytes(), []byte(dummy)) {

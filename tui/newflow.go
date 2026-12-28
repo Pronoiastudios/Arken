@@ -179,8 +179,8 @@ func (n newflow) finish(msg tea.KeyPressMsg) (newflow, tea.Cmd) {
 func (n newflow) resolvedPath() string {
 	full := n.dir
 	if strings.HasPrefix(full, "~") {
-		home, err := os.UserHomeDir()
-		if err != nil {
+		home := userHome()
+		if home == "" {
 			return ""
 		}
 		full = filepath.Join(home, strings.TrimPrefix(full, "~"))
@@ -300,13 +300,20 @@ func newFolderFilter() textinput.Model {
 	return f
 }
 
-func newFolderBrowser(startDir string) folderBrowser {
+func userHome() string {
 	home, err := os.UserHomeDir()
-	if err != nil {
-		home = "/"
+	if err != nil || !filepath.IsAbs(home) {
+		return ""
 	}
-	home = filepath.Clean(home)
+	return filepath.Clean(home)
+}
+
+func newFolderBrowser(startDir string) folderBrowser {
+	home := userHome()
 	start := home
+	if start == "" {
+		start = "/"
+	}
 	if cwd, err := os.Getwd(); err == nil {
 		start = filepath.Clean(cwd)
 	}
@@ -416,6 +423,9 @@ func (b *folderBrowser) parent() {
 }
 
 func (b folderBrowser) displayPath() string {
+	if b.home == "" {
+		return b.current
+	}
 	if b.current == b.home {
 		return "~"
 	}

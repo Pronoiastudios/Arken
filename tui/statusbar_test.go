@@ -131,9 +131,8 @@ func TestIdleYoloDoesNotAnimateButMaintenanceDoes(t *testing.T) {
 	if m.maintenance != nil || m.maintenanceStart != (time.Time{}) {
 		t.Fatal("maintenance completion retained timing state")
 	}
-	m.animating = true
-	m, cmd := m.Update(animationTickMsg{})
-	if m.animating {
+	m, cmd := m.Update(m.animation)
+	if !m.animation.started.IsZero() {
 		t.Fatal("completion left a recurring animation chain")
 	}
 	if cmd == nil || m.noticeScheduled.IsZero() {
@@ -141,7 +140,7 @@ func TestIdleYoloDoesNotAnimateButMaintenanceDoes(t *testing.T) {
 	}
 	// The hint timer is not an animation loop: a further paint is inert.
 	m, cmd = m.Update(animationTickMsg{})
-	if cmd != nil || m.animating {
+	if cmd != nil || !m.animation.started.IsZero() {
 		t.Fatal("idle hint scheduled recurring work")
 	}
 
@@ -312,7 +311,7 @@ func TestFooterCrampedPrioritiesAndSafetyStates(t *testing.T) {
 		m.streaming = true
 		m.turnStart = time.Now()
 		m.queue = 9
-		m.svc.A.SetResearch(true)
+		m.svc.A.SetSessionResearch(m.sessID, true)
 		plain := stripANSI(m.footer())
 		if strings.TrimSpace(plain) == "" || strings.TrimSpace(plain) == "…" {
 			t.Fatalf("meaningless footer at width %d: %q", width, plain)

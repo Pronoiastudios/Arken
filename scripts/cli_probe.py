@@ -69,16 +69,24 @@ class StallingProvider(http.server.BaseHTTPRequestHandler):
 TERMINAL_REPLY = "café \x1b[31mred\x07 \u009b0m"
 
 class IdleProvider(http.server.BaseHTTPRequestHandler):
+    catalog_authenticated = False
+    chat = None
+
     def log_message(self, *_):
         pass
 
     def do_GET(self):
+        IdleProvider.catalog_authenticated = self.headers.get("Authorization") == "Bearer synthetic-only"
         self.send_response(200)
         self.end_headers()
-        self.wfile.write(json.dumps({"data": [{"id": "test/cli", "context_length": 100000}]}).encode())
+        model = {"id": "test/cli", "context_length": 100000,
+                 "architecture": {"input_modalities": ["text", "image"]},
+                 "supported_parameters": ["reasoning", "tools"],
+                 "reasoning": {"supported_efforts": ["high"]}}
+        self.wfile.write(json.dumps({"data": [model]}).encode())
 
     def do_POST(self):
-        self.rfile.read(int(self.headers["Content-Length"]))
+        IdleProvider.chat = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
@@ -164,7 +172,8 @@ try:
                message("a1", "u1", "assistant", "ACTIVE_BRANCH_ROOT"),
                message("u2", "a1", "user", "follow-up"),
                message("a2", "u2", "assistant", "ACTIVE_BRANCH_REPLY"),
-               {"type": "leaf", "targetId": "a2"},
+               message("tools", "a2", "assistant", ""),
+               {"type": "leaf", "targetId": "tools"},
                message("u3", "a1", "user", "parked question"),
                message("a3", "u3", "assistant", "PARKED_BRANCH_REPLY")]
     records.insert(1, {"type": "active_tools_change", "id": "build",
@@ -183,15 +192,19 @@ try:
 
     # 3. A damaged newest header warns but must not block resuming the healthy one.
     (home / "sessions" / "broken.jsonl").write_text('{"type":"session","id":')
+    damaged = dict(records[0], id="broken_body", timestamp="2002-03-04T05:06:07.5Z")
+    (home / "sessions" / "broken_body.jsonl").write_text(json.dumps(damaged) + "\n{bad record\n")
     resumed = subprocess.run([binary, "-last"], input=":q\n", text=True,
                              capture_output=True, cwd=str(home), env=cli_env(home), timeout=60)
     assert resumed.returncode == 0, (resumed.returncode, resumed.stdout, resumed.stderr)
-    assert "resume:" in resumed.stderr, resumed.stderr
+    assert "resume:" in resumed.stderr and "broken_body" in resumed.stderr, resumed.stderr
     assert "Lifecycle fixture" in resumed.stdout, resumed.stdout
     (root / "last-output.txt").write_text(output + resumed.stdout + resumed.stderr)
 
     # 4. Piped stdin can still send the live answer and :last to a terminal.
     terminal_home = write_home("terminal-output", "http://127.0.0.1:%d" % idle.server_port)
+    with (terminal_home / "config.toml").open("a") as cfg:
+        cfg.write('[models."test/cli"]\nreasoning_effort = "high"\n')
     reader, writer = pty.openpty()
     try:
         try:
@@ -217,6 +230,11 @@ try:
     assert terminal.returncode == 0 and stdout.count(escaped) == 2, (stdout, terminal.stderr)
     assert b"\x1b" not in stdout and b"\x07" not in stdout and b"\xc2\x9b" not in stdout, stdout
 
+    assert IdleProvider.catalog_authenticated, "first catalog lookup was unauthenticated"
+    assert IdleProvider.chat.get("reasoning", {}).get("effort") == "high"
+    assert "vision" in [tool["function"]["name"] for tool in IdleProvider.chat["tools"]]
+    print("PASS: cold piped request authenticated the catalog and sent vision and reasoning settings")
+
     raw = subprocess.run([binary, "-last"], input=b":last\n:q\n", capture_output=True,
                          cwd=terminal_home, env=cli_env(terminal_home), timeout=10)
     assert raw.returncode == 0 and TERMINAL_REPLY.encode() in raw.stdout, raw
@@ -224,6 +242,6 @@ finally:
     stop(idle)
 
 print("PASS: a competing process cannot advance the leaf; SIGTERM settles the turn and releases the lease")
-print("PASS: :discuss preserves the branch preference; :last reads the active branch; a damaged header does not block resume")
+print("PASS: :discuss preserves the branch preference; :last reads the active branch; damaged headers and bodies do not block resume")
 print("PASS: live answers and :last escape terminal controls while redirected output remains raw")
 print("Synthetic evidence:", root)

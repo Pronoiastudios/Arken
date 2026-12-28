@@ -41,7 +41,7 @@ type Agent struct {
 	promptCache    map[string]instructionSnapshot // guarded by operationMu
 	out            io.Writer
 	pendingMu      sync.Mutex
-	pending        map[string][]string
+	pending        map[string][]pendingImage
 	researchMu     sync.Mutex
 	researchBySess map[string]bool
 	research       bool
@@ -50,6 +50,7 @@ type Agent struct {
 	windowMu       sync.Mutex
 	windows        map[string]int64
 	windowsFetched map[string]time.Time
+	windowRetry    map[string]time.Time
 	modelsCache    string
 	launchDir      string
 	events         func(Event)
@@ -92,10 +93,11 @@ func New(cfg *config.Config, store *session.Store, systemPrompt string, reg *too
 		promptCache:    make(map[string]instructionSnapshot),
 		out:            out,
 		launchDir:      launchDir,
-		pending:        map[string][]string{},
+		pending:        map[string][]pendingImage{},
 		researchBySess: map[string]bool{},
 		windows:        map[string]int64{},
 		windowsFetched: map[string]time.Time{},
+		windowRetry:    map[string]time.Time{},
 		sessionLocks:   map[string]*sessionLock{},
 	}
 }
@@ -142,12 +144,18 @@ func (a *Agent) lockSession(sessID string) (func(), error) {
 
 func (a *Agent) SetAPIKey(key string) {
 	a.sys.setAPIKey(key)
+	a.windowMu.Lock()
+	clear(a.windowRetry)
+	a.windowMu.Unlock()
 }
 
 func (a *Agent) SetModelsCachePath(path string) {
 	a.windowMu.Lock()
 	defer a.windowMu.Unlock()
 	a.modelsCache = path
+	clear(a.windowRetry)
+	clear(a.windows)
+	clear(a.windowsFetched)
 }
 
 // Interrupt cancels the executing turn or manual compaction. The service
@@ -384,6 +392,15 @@ func (a *Agent) runTurn(ctx context.Context, sessID, userText string, queued *qu
 			runErr = err
 		}
 	}()
+
+	// On a first turn there is no measured usage to trigger a budget check.
+	// Resolve capabilities before building the first request as well.
+	a.windowMu.Lock()
+	useCatalog := a.modelsCache != ""
+	a.windowMu.Unlock()
+	if useCatalog {
+		a.contextWindow(ctx, a.modelForTranscript(tr))
+	}
 
 	// Maintenance shares this execution lane. Try at most once per user turn,
 	// including between completed tool batches if their results cross the

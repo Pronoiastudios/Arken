@@ -183,7 +183,7 @@ func (m mainScreen) View() string {
 		popup = m.renderPermDialog()
 	case m.yoloAsk:
 		question, keys := "Enable YOLO for this session?", "enter enable YOLO · esc cancel"
-		if m.svc.A.ResearchMode() {
+		if m.svc.SessionResearch(m.sessID) {
 			question = "Leave Discuss and enable YOLO for this session?"
 			keys = "enter enable YOLO · esc stay in Discuss"
 		}

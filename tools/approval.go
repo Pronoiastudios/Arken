@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 )
 
 // DescribeCall supplies the same approval details to CLI and TUI.
@@ -80,7 +81,7 @@ func shortRunes(s string, n int) string {
 // count so trust never depends on reading every line.
 const (
 	permMaxLines = 60
-	permMaxChars = 4000
+	permMaxBytes = 4000
 )
 
 func countLines(s string) int {
@@ -90,23 +91,42 @@ func countLines(s string) int {
 	return strings.Count(strings.TrimSuffix(s, "\n"), "\n") + 1
 }
 
-func capPermText(s string) (string, int) {
-	lines := strings.Split(s, "\n")
-	omitted := 0
-	if len(lines) > permMaxLines {
-		omitted = len(lines) - permMaxLines
-		lines = lines[:permMaxLines]
-		s = strings.Join(lines, "\n")
+// BytePrefix caps UTF-8 text without including an incomplete final rune.
+// The input itself may end mid-rune when a streaming buffer filled up.
+func BytePrefix(s string, limit int) string {
+	s = s[:min(limit, len(s))]
+	if len(s) == 0 {
+		return s
 	}
-	if len(s) > permMaxChars {
-		cut := s[:permMaxChars]
-		if i := strings.LastIndex(cut, "\n"); i >= 0 {
-			cut = cut[:i]
+	i := len(s) - 1
+	for i > 0 && !utf8.RuneStart(s[i]) && len(s)-i < utf8.UTFMax {
+		i--
+	}
+	if !utf8.FullRuneInString(s[i:]) {
+		return s[:i]
+	}
+	return s
+}
+
+// PermissionLines counts physical lines once. A clipped first line is
+// visibly marked and only completely hidden lines count as omitted.
+func PermissionLines(s string) (lines []string, omitted int) {
+	total := countLines(s)
+	if total == 0 {
+		return nil, 0
+	}
+	left := permMaxBytes
+	for line := range strings.SplitSeq(strings.TrimSuffix(s, "\n"), "\n") {
+		if len(lines) == permMaxLines || len(line) > left {
+			if len(lines) == 0 {
+				lines = append(lines, BytePrefix(line, left-len("…"))+"…")
+			}
+			break
 		}
-		omitted += countLines(s[len(cut):])
-		s = cut
+		lines = append(lines, line)
+		left -= len(line) + 1
 	}
-	return s, omitted
+	return lines, total - len(lines)
 }
 
 // describeFileChange renders the approval text for edit/write as a
@@ -114,7 +134,9 @@ func capPermText(s string) (string, int) {
 // --- removed / +++ added sections back into a brick/accent diff; older
 // Exact text:/Replacement: bodies still parse via fallback.
 func describeFileChange(path, oldText, newText string, replaceAll, fullOverwrite bool) string {
-	oldN, newN := countLines(oldText), countLines(newText)
+	cappedOld, omitOld := PermissionLines(oldText)
+	cappedNew, omitNew := PermissionLines(newText)
+	oldN, newN := len(cappedOld)+omitOld, len(cappedNew)+omitNew
 	var b strings.Builder
 	if fullOverwrite {
 		fmt.Fprintf(&b, "write %s +%d", path, newN)
@@ -129,18 +151,23 @@ func describeFileChange(path, oldText, newText string, replaceAll, fullOverwrite
 		flags = append(flags, "overwrite if present")
 		if strings.HasSuffix(newText, "\n") {
 			flags = append(flags, "final newline")
-			newText = strings.TrimSuffix(newText, "\n")
+		}
+	}
+	if !fullOverwrite {
+		if strings.HasSuffix(oldText, "\n") {
+			flags = append(flags, "match ends in newline")
+		}
+		if strings.HasSuffix(newText, "\n") {
+			flags = append(flags, "replacement ends in newline")
 		}
 	}
 	if len(flags) > 0 {
 		fmt.Fprintf(&b, " [%s]", strings.Join(flags, " · "))
 	}
-	cappedOld, omitOld := capPermText(oldText)
-	cappedNew, omitNew := capPermText(newText)
 	b.WriteString("\n--- removed\n")
-	b.WriteString(cappedOld)
+	b.WriteString(strings.Join(cappedOld, "\n"))
 	b.WriteString("\n+++ added\n")
-	b.WriteString(cappedNew)
+	b.WriteString(strings.Join(cappedNew, "\n"))
 	if omitOld+omitNew > 0 {
 		fmt.Fprintf(&b, "\n… +%d lines omitted", omitOld+omitNew)
 	}

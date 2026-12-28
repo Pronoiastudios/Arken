@@ -33,6 +33,10 @@ func TestBackendAuditContextWindowRecoversAndExpires(t *testing.T) {
 		t.Fatalf("fallback=%d", got)
 	}
 	available.Store(true)
+	if got := ag.contextWindow(context.Background()); got != fallbackContextWindow {
+		t.Fatal("retried the unavailable catalog within backoff")
+	}
+	ag.windowRetry["test/model"] = time.Now().Add(-time.Second)
 	if got := ag.contextWindow(context.Background()); got != 1000000 {
 		t.Fatalf("temporary failure permanently shrank context to %d", got)
 	}
@@ -286,7 +290,7 @@ func TestBackendAuditCatalogCacheDoesNotFollowTemporarySymlink(t *testing.T) {
 	if err := os.Symlink(victim, path+".tmp"); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeWindowCache(path, "test/model", 100000); err != nil {
+	if err := writeModelCatalog(path, []ModelInfo{{ID: "test/model", ContextLength: 100000}}); err != nil {
 		t.Fatal(err)
 	}
 	if b, err := os.ReadFile(victim); err != nil || string(b) != "keep" {

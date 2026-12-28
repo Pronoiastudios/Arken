@@ -100,7 +100,7 @@ func TestOnlyOneServiceEventPumpCanBeScheduled(t *testing.T) {
 	}
 	// Receiving the scheduled batch releases the reader reservation.
 	m.main, _ = m.main.Update(eventBatchMsg{})
-	if m.main.pumping {
+	if m.main.reader != nil {
 		t.Fatal("idle batch left a phantom event reader")
 	}
 }
@@ -130,12 +130,12 @@ func TestIdleBatchDrainsBufferedServiceEvents(t *testing.T) {
 		t.Fatal("fixture did not settle")
 	}
 	m.main, _ = m.main.Update(eventBatchMsg{})
-	if !m.main.pumping {
+	if m.main.reader == nil {
 		t.Fatal("idle UI stopped before draining a buffered completion")
 	}
 	ev := <-m.svc.Events(id)
 	m.main, _ = m.main.Update(eventBatchMsg{ev})
-	if m.main.pumping {
+	if m.main.reader != nil {
 		t.Fatal("drained idle UI retained a phantom reader")
 	}
 }

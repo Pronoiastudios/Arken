@@ -3,8 +3,7 @@ package tools
 import (
 	"bytes"
 	"context"
-	"crypto/sha1"
-	"encoding/hex"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net/url"
@@ -51,9 +50,18 @@ func (w *WebsearchTool) servePDF(ctx context.Context, cacheKey string, u, finalU
 	if downloadTruncated || len(body) > pdfLimit {
 		return "", fmt.Errorf("%s is larger than the %dMB PDF download limit (web_pdf_max_bytes in config.toml) — download it outside arken if you need it", u, pdfLimit>>20)
 	}
-	dest, rel, fname, dir, displayURL, saveErr := w.writePDFCache(u, finalURL, body)
-	if saveErr != "" {
-		return "", fmt.Errorf("%s", saveErr)
+	dest, info, err := w.writePDFCache(body)
+	if err != nil {
+		return "", err
+	}
+	dir, fname := filepath.Dir(dest), filepath.Base(dest)
+	rel, err := filepath.Rel(execDir(), dest)
+	if err != nil || rel == "" {
+		rel = dest
+	}
+	displayURL := u.String()
+	if finalURL != nil {
+		displayURL = finalURL.String()
 	}
 
 	// Enforce the disk budget before entering native code, which may be slow
@@ -90,36 +98,13 @@ func (w *WebsearchTool) servePDF(ctx context.Context, cacheKey string, u, finalU
 	fmt.Fprintf(&b, "\n\n[Original PDF saved to %s (relative: %s; %d bytes)]", dest, rel, len(body))
 	b.WriteString(cacheNote)
 	out := b.String()
-	if info, err := os.Lstat(dest); err == nil {
-		w.putFetchEntry(cacheKey, fetchCacheEntry{out: out, at: time.Now(), savedPath: dest, savedDir: execDir(), savedInfo: info})
-	}
+	w.putFetchEntry(cacheKey, fetchCacheEntry{out: out, at: time.Now(), savedPath: dest, savedDir: execDir(), savedInfo: info})
 	return out, nil
 }
 
-// writePDFCache stores body under webcache/<sha1-of-final-URL>.pdf and
-// returns the absolute path, the execDir-relative path, the file name, the
-// cache dir, and the display URL. Failures come back as a plain message
-// string (empty on success) so both the save-only and hybrid paths share
-// one writer without double-saving.
-func (w *WebsearchTool) writePDFCache(u, finalURL *url.URL, body []byte) (dest, rel, fname, dir, displayURL, errMsg string) {
-	nameSource := u.String()
-	displayURL = u.String()
-	if finalURL != nil {
-		nameSource = finalURL.String()
-		displayURL = finalURL.String()
-	}
-	sum := sha1.Sum([]byte(nameSource))
-	fname = hex.EncodeToString(sum[:]) + ".pdf"
-	dest, err := w.writeCacheFile(fname, body)
-	if err != nil {
-		return "", "", "", "", "", err.Error()
-	}
-	dir = filepath.Dir(dest)
-	rel, rerr := filepath.Rel(execDir(), dest)
-	if rerr != nil || rel == "" {
-		rel = dest
-	}
-	return dest, rel, fname, dir, displayURL, ""
+// A changed document at the same URL must never replace a saved original.
+func (w *WebsearchTool) writePDFCache(body []byte) (string, os.FileInfo, error) {
+	return w.writeCacheFile(fmt.Sprintf("%x.pdf", sha256.Sum256(body)), body)
 }
 
 // buildPDFSaveMessage distinguishes a saved download from returned text.

@@ -645,7 +645,7 @@ func TestWebFetchStillRefusesOpaqueBinary(t *testing.T) {
 	}
 }
 
-func TestWebFetchRefetchOverwritesSamePDFFile(t *testing.T) {
+func TestWebFetchIdenticalPDFReusesPath(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/pdf")
 		w.Write(testPDFBytes)
@@ -668,7 +668,7 @@ func TestWebFetchRefetchOverwritesSamePDFFile(t *testing.T) {
 	}
 	entries, _ := os.ReadDir(filepath.Join(dir, "webcache"))
 	if len(entries) != 1 {
-		t.Fatalf("re-fetch must overwrite, not accumulate: %v", entries)
+		t.Fatalf("identical content must reuse its path: %v", entries)
 	}
 }
 
@@ -960,5 +960,39 @@ func TestWebChallengeNeverBecomesPageOrDownload(t *testing.T) {
 	out, err := w.fetchPage(context.Background(), srv.URL+"/paper.pdf", 0)
 	if err != nil || !strings.Contains(out, "history of Anubis") || hits != 4 {
 		t.Fatal(out, err, hits)
+	}
+}
+
+func TestWebFetchNonPublicNetworks(t *testing.T) {
+	for _, addr := range []string{"100.64.0.0", "100.127.255.255", "::ffff:100.100.100.100", "0.1.2.3", "239.255.0.1", "ff0e::1", "64:ff9b::127.0.0.1", "64:ff9b:1::1"} {
+		if !isPrivateIP(net.ParseIP(addr)) {
+			t.Errorf("permitted %s", addr)
+		}
+	}
+	for _, addr := range []string{"100.63.255.255", "100.128.0.0", "2606:4700:4700::1111"} {
+		if isPrivateIP(net.ParseIP(addr)) {
+			t.Errorf("blocked %s", addr)
+		}
+	}
+}
+
+func TestWebFetchChangedPDFRetainsBothOriginals(t *testing.T) {
+	pdfTestDir(t)
+	w := newWebsearch("", "", "", true)
+	u, _ := url.Parse("https://example.invalid/paper.pdf")
+	for _, text := range []string{"first edition", "second edition"} {
+		out, err := w.servePDF(context.Background(), text, u, u, makeTextPDF(text), false, "application/pdf", 10000)
+		if err != nil || !strings.Contains(out, text) {
+			t.Fatalf("extraction: %q %v", out, err)
+		}
+	}
+	for _, text := range []string{"first edition", "second edition"} {
+		if _, ok := w.getFetch(text); !ok {
+			t.Fatalf("refresh invalidated %s", text)
+		}
+		body, err := os.ReadFile(w.fetchCache[text].savedPath)
+		if err != nil || string(body) != string(makeTextPDF(text)) {
+			t.Fatalf("original replaced: %s %v", text, err)
+		}
 	}
 }

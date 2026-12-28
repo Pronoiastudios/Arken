@@ -36,6 +36,9 @@ func providerHandler(key string, transport http.RoundTripper) http.Handler {
 			p.Out.Header.Set("Authorization", "Bearer "+key)
 			if p.In.Method == http.MethodPost {
 				p.Out.Header.Set("Content-Type", "application/json")
+				if p.In.Header.Get("X-OpenRouter-Metadata") == "enabled" {
+					p.Out.Header.Set("X-OpenRouter-Metadata", "enabled")
+				}
 			}
 		},
 		ModifyResponse: func(r *http.Response) error {

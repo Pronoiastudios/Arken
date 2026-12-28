@@ -19,7 +19,33 @@ import (
 
 const maxImageBytes = tools.MaxImageBytes
 
+type pendingImage struct {
+	path   string
+	staged os.FileInfo // only set for files Arken created from pasted pixels
+}
+
+func (image pendingImage) discard() {
+	if image.staged == nil {
+		return
+	}
+	if info, err := os.Lstat(image.path); err == nil && os.SameFile(info, image.staged) && info.ModTime().Equal(image.staged.ModTime()) {
+		_ = os.Remove(image.path)
+	}
+}
+
 func (a *Agent) AttachImage(sessID, path string) error {
+	return a.attachImage(sessID, path, nil)
+}
+
+func (a *Agent) AttachStagedImage(sessID, path string, staged os.FileInfo) error {
+	if err := a.attachImage(sessID, path, staged); err != nil {
+		pendingImage{path, staged}.discard()
+		return err
+	}
+	return nil
+}
+
+func (a *Agent) attachImage(sessID, path string, staged os.FileInfo) error {
 	// User-entered paths support quotes and ~/ without invoking a shell.
 	path = strings.TrimSpace(path)
 	if len(path) >= 2 && path[0] == '"' {
@@ -62,7 +88,7 @@ func (a *Agent) AttachImage(sessID, path string) error {
 		return err
 	}
 	a.pendingMu.Lock()
-	a.pending[sessID] = append(a.pending[sessID], abs)
+	a.pending[sessID] = append(a.pending[sessID], pendingImage{abs, staged})
 	a.pendingMu.Unlock()
 	return nil
 }
@@ -71,14 +97,36 @@ func (a *Agent) PendingImages(sessID string) []string {
 	a.pendingMu.Lock()
 	defer a.pendingMu.Unlock()
 	out := make([]string, len(a.pending[sessID]))
-	copy(out, a.pending[sessID])
+	for i, image := range a.pending[sessID] {
+		out[i] = image.path
+	}
 	return out
 }
 
 func (a *Agent) ClearImages(sessID string) {
 	a.pendingMu.Lock()
+	images := a.pending[sessID]
 	delete(a.pending, sessID)
 	a.pendingMu.Unlock()
+	for _, image := range images {
+		image.discard()
+	}
+}
+
+func (a *Agent) discardStagedImages() {
+	a.pendingMu.Lock()
+	defer a.pendingMu.Unlock()
+	for id, images := range a.pending {
+		keep := images[:0]
+		for _, image := range images {
+			if image.staged == nil {
+				keep = append(keep, image)
+			} else {
+				image.discard()
+			}
+		}
+		a.pending[id] = keep
+	}
 }
 
 func (a *Agent) snapshotImage(sessID, src string) (string, error) {
@@ -108,15 +156,16 @@ func (a *Agent) preparePendingImages(sessID string) ([]string, error) {
 	}
 
 	var snapshots []string
-	var retry []string
+	var retry []pendingImage
 	var failures []error
 	for _, src := range originals {
-		if err := checkImage(src); err != nil {
+		if err := checkImage(src.path); err != nil {
+			src.discard()
 			failures = append(failures, err)
 			continue
 		}
 		retry = append(retry, src)
-		snapshot, err := a.snapshotImage(sessID, src)
+		snapshot, err := a.snapshotImage(sessID, src.path)
 		if err != nil {
 			failures = append(failures, err)
 			continue
@@ -124,6 +173,9 @@ func (a *Agent) preparePendingImages(sessID string) ([]string, error) {
 		snapshots = append(snapshots, snapshot)
 	}
 	if len(failures) == 0 {
+		for _, image := range originals {
+			image.discard()
+		}
 		return snapshots, nil
 	}
 
@@ -148,7 +200,7 @@ func (a *Agent) discardSnapshots(sessID string, paths []string) {
 	_ = os.Remove(dir)
 }
 
-func (a *Agent) takePendingImages(sessID string) []string {
+func (a *Agent) takePendingImages(sessID string) []pendingImage {
 	a.pendingMu.Lock()
 	defer a.pendingMu.Unlock()
 	images := a.pending[sessID]

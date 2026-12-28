@@ -128,6 +128,11 @@ in `config.toml` starts empty. Add absolute paths for files and folders you
 want to keep out of reach of the tools. Tool results can go to the model
 with the next request.
 
+If a protected path doesn't exist yet, Arken hides its nearest existing
+parent folder from shell commands. That hides other files in the folder
+too. If this would hide your working folder, Arken refuses the command.
+Check the spelling of the path or create the missing file or folder.
+
 By default, Arken asks before running a command, editing or writing a file,
 or fetching a web page. Use `PgUp` and `PgDn` to read the details, `↑` and
 `↓` to choose, and `Enter` to confirm. **Deny** is selected initially.
@@ -229,11 +234,11 @@ message. Neither kind of instruction changes [tool permissions](#permissions).
    existing ones without their own selection. Piped input always uses
    the startup settings.
 
-You can use any absolute path or one starting with `~/`. Arken reads this
-file at startup, even if it is under `protected_paths`. To use it in the
-picker too, keep it outside protected folders. If it's missing, unreadable
-or blank, Arken won't start. Fix the file or comment out the setting with
-`#` to remove the default. Restart after editing the file or the setting.
+Use an absolute path or one starting with `~/`. Choose a readable file
+outside `protected_paths`. It must contain nonblank UTF-8 text, have no
+NUL bytes and be at most 1 MiB. Arken checks the file at startup. If it
+can't load the file, fix it or comment out the setting with `#` to remove
+the default. Restart after editing the file or the setting.
 
 ### Add or swap files in a conversation
 

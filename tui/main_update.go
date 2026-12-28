@@ -8,13 +8,26 @@ import (
 	tea "charm.land/bubbletea/v2"
 )
 
-func (m mainScreen) Update(msg tea.Msg) (mainScreen, tea.Cmd) {
+func normalizeInput(msg tea.Msg) tea.Msg {
 	// Key.String returns Text verbatim. A composed input such as "left"
 	// or "enter" is text, even when it spells a shortcut.
-	if k, ok := msg.(tea.KeyPressMsg); ok && utf8.RuneCountInString(k.Text) > 1 &&
-		(m.editorAvailable() || m.draftPopup != nil || m.queuePicker != nil && m.queuePicker.editing != "") {
+	if k, ok := msg.(tea.KeyPressMsg); ok && utf8.RuneCountInString(k.Text) > 1 {
 		msg = tea.PasteMsg{Content: k.Text}
 	}
+	return msg
+}
+
+func (m mainScreen) Update(msg tea.Msg) (mainScreen, tea.Cmd) {
+	if tick, ok := msg.(animationTickMsg); ok && tick != m.animation {
+		return m, nil
+	}
+	if batch, ok := msg.(readerBatch); ok {
+		if batch.reader != m.reader {
+			return m, nil
+		}
+		msg = batch.events
+	}
+	msg = normalizeInput(msg)
 	m.expireNotice(time.Now())
 	switch msg.(type) {
 	case tea.KeyPressMsg, tea.PasteMsg, tea.MouseWheelMsg, tea.MouseClickMsg:
@@ -325,7 +338,7 @@ func (m mainScreen) update(msg tea.Msg) (mainScreen, tea.Cmd) {
 	case eventMsg:
 		return m.handleEvent(msg.ev)
 	case eventBatchMsg:
-		m.pumping = false
+		m.reader = nil
 		m.batching = true
 		var commands []tea.Cmd
 		for _, ev := range msg {
@@ -341,7 +354,7 @@ func (m mainScreen) update(msg tea.Msg) (mainScreen, tea.Cmd) {
 		return m, tea.Batch(append(commands, m.startAnimation())...)
 	case animationTickMsg:
 		if !m.animationActive() {
-			m.animating = false
+			m.animation = animationTickMsg{}
 			return m, nil
 		}
 		// Ticks advance motion frames only (spinner, yolo asterisk, branch
@@ -351,7 +364,7 @@ func (m mainScreen) update(msg tea.Msg) (mainScreen, tea.Cmd) {
 		if m.bp != nil {
 			m.bp.frame = m.animFrame
 		}
-		return m, animationTick()
+		return m, animationTick(m.animation)
 	case tea.KeyPressMsg:
 		if msg.String() == "ctrl+c" {
 			// Copy held conversation text first, otherwise the visible draft.

@@ -109,7 +109,7 @@ func sanitizeClipName(name string) string {
 // writeClipFile stores pasted bytes under dir with the user-confirmed name,
 // disambiguating with -2/-3 instead of random suffixes so the on-disk name
 // stays identical to what the user typed and the model reads.
-func writeClipFile(dir, name string, data []byte) (string, error) {
+func writeClipFile(dir, name string, data []byte) (string, os.FileInfo, error) {
 	base := sanitizeClipName(name)
 	stem := strings.TrimSuffix(base, ".png")
 	path := filepath.Join(dir, base)
@@ -119,28 +119,21 @@ func writeClipFile(dir, name string, data []byte) (string, error) {
 			if _, werr := f.Write(data); werr != nil {
 				_ = f.Close()
 				_ = os.Remove(path)
-				return "", werr
+				return "", nil, werr
 			}
-			if cerr := f.Close(); cerr != nil {
+			info, statErr := f.Stat()
+			if cerr := f.Close(); cerr != nil || statErr != nil {
+				if statErr != nil {
+					cerr = statErr
+				}
 				_ = os.Remove(path)
-				return "", cerr
+				return "", nil, cerr
 			}
-			return path, nil
+			return path, info, nil
 		}
 		if !os.IsExist(err) {
-			return "", err
+			return "", nil, err
 		}
 		path = filepath.Join(dir, fmt.Sprintf("%s-%d.png", stem, n))
 	}
-}
-
-// writeClipTemp stores pasted bytes in the OS temp dir under the
-// user-confirmed name.
-func writeClipTemp(name string, data []byte) (string, error) {
-	return writeClipFile(os.TempDir(), name, data)
-}
-
-// discardClipFile removes a staged paste that failed to attach.
-func discardClipFile(path string) {
-	_ = os.Remove(path)
 }

@@ -51,6 +51,9 @@ func runGlob(ctx context.Context, raw json.RawMessage) (string, error) {
 		return "", errors.New("pattern is required")
 	}
 
+	if err := protectionError(); err != nil {
+		return "", fmt.Errorf("glob unavailable: %w", err)
+	}
 	root, segs := splitGlobPattern(a.Pattern)
 	for _, seg := range segs {
 		if seg != "**" {
@@ -59,25 +62,35 @@ func runGlob(ctx context.Context, raw json.RawMessage) (string, error) {
 			}
 		}
 	}
-	w := globWalk{ctx: ctx, seen: map[string]bool{}, visited: map[globVisit]bool{}}
+	base := root
+	for _, seg := range segs {
+		if !explicitSeg(seg) {
+			break
+		}
+		base = filepath.Join(base, seg)
+	}
+	w := globWalk{root: base, ctx: ctx, skipped: map[string]bool{}, seen: map[string]bool{}, visited: map[globVisit]bool{}}
 	if err := w.walk(root, segs, 0); err != nil {
 		return "", err
 	}
 	out := w.out
 	sort.Strings(out)
 
+	note := ""
+	if len(w.skipped) > 0 {
+		note = fmt.Sprintf("\n[glob incomplete: unreadable directories skipped=%d]", len(w.skipped))
+	}
 	if len(out) == 0 {
-		return "(no matches)", nil
+		return "(no matches)" + note, nil
 	}
-	if len(out) <= globMaxResults && !w.capped {
-		return strings.Join(out, "\n"), nil
+	if len(out) > globMaxResults || w.capped {
+		total := fmt.Sprintf("%d", len(out))
+		if w.capped {
+			total += "+"
+		}
+		note += fmt.Sprintf("\n[showing %d of %s (more=true) — narrow pattern]", globMaxResults, total)
+		out = out[:globMaxResults]
 	}
-	total := fmt.Sprintf("%d", len(out))
-	if w.capped {
-		total += "+"
-	}
-	note := fmt.Sprintf("\n[showing %d of %s (more=true) — narrow pattern]", globMaxResults, total)
-	out = out[:globMaxResults]
 	return strings.Join(out, "\n") + note, nil
 }
 
@@ -124,18 +137,20 @@ type globVisit struct {
 	depth int
 }
 type globWalk struct {
+	root    string
 	ctx     context.Context
 	out     []string
 	seen    map[string]bool
 	visited map[globVisit]bool
 	capped  bool
+	skipped map[string]bool
 }
 
 func (w *globWalk) walk(dir string, segs []string, depth int) error {
 	if err := w.ctx.Err(); err != nil {
 		return err
 	}
-	if w.capped || depth >= len(segs) {
+	if w.capped || w.skipped[dir] || depth >= len(segs) {
 		return nil
 	}
 	visit := globVisit{dir, depth}
@@ -182,6 +197,10 @@ func (w *globWalk) walk(dir string, segs []string, depth int) error {
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
+		if dir != w.root {
+			w.skipped[dir] = true
+			return nil
+		}
 		return err
 	}
 	for _, e := range entries {

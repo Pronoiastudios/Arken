@@ -2,6 +2,7 @@ package tui
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -204,7 +205,7 @@ func (m mainScreen) yoloConfirmKey(msg tea.KeyPressMsg) (mainScreen, tea.Cmd) {
 	switch msg.String() {
 	case "enter", "y":
 		var err error
-		if m.svc.A.ResearchMode() {
+		if m.svc.SessionResearch(m.sessID) {
 			if m.streaming || m.svc.IsAnyBusy() {
 				m.setTransient(busyNotice)
 				m.yoloAsk = false
@@ -283,13 +284,12 @@ func (m mainScreen) clipNameKey(msg tea.KeyPressMsg) (mainScreen, tea.Cmd) {
 			m.setTransient("(nothing to attach)")
 			return m, nil
 		}
-		path, err := writeClipTemp(name, data)
+		path, staged, err := writeClipFile(os.TempDir(), name, data)
 		if err != nil {
 			m.setNotice(err.Error())
 			return m, nil
 		}
-		if err := m.svc.A.AttachImage(m.sessID, path); err != nil {
-			discardClipFile(path)
+		if err := m.svc.A.AttachStagedImage(m.sessID, path, staged); err != nil {
 			m.setNotice(err.Error())
 			return m, nil
 		}

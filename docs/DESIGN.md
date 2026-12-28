@@ -59,7 +59,13 @@ Each encoded record, including its newline, must fit the loader’s 64 MiB
 limit. The writer rejects an oversized batch before appending any of it.
 Appending an entry and selecting its leaf share a single locked write and
 flush. A failed flush leaves the result uncertain, so execution stops.
-Listing surfaces unreadable headers. Unreadable branch state revokes grants.
+Unreadable branch state revokes grants.
+
+Sessions sort by creation time, including fractional seconds. The session
+list reports unreadable headers and the model picker reports sessions it
+skipped when finding recent models. Piped `-last` tries the newest session
+first, checks its log and selected branch, and reports any sessions it skips.
+The `:last` command returns the latest nonblank assistant text on that branch.
 
 ### Ownership and cancellation
 
@@ -140,8 +146,9 @@ overrides replace the selection of extra files across all branches.
 blank lines, preserving their whitespace. The system message stays outside
 the history subject to compaction.
 
-The picker checks regular files, UTF-8, nonblank contents, protected paths
-and the 1 MiB combined limit. Recursive discovery skips directory symlinks.
+Startup and the picker both require regular files outside protected paths,
+nonblank UTF-8 text without NUL bytes and at most 1 MiB in total. An invalid
+configured file stops startup. Recursive discovery skips directory symlinks.
 Apply checks the bytes against any preview and rechecks them on confirmation
 under the session lease. A changed selection in an existing conversation can
 invalidate cached input. The approved text stays in memory between turns.
@@ -318,7 +325,7 @@ errors. Different operations enforce it at different points.
 | Operation | Enforcement |
 | --- | --- |
 | File tools and local images | Check explicit targets, including direct tool entry points. |
-| Discovery | Prune protected trees before descent. Only protected matches yield an empty result. |
+| Discovery | Prune protected trees before descent. Searches with only protected matches return an empty result. If protection cannot be resolved, `glob` and the `@` finder report the failure. |
 | Bash | Mask protected roots in Bubblewrap. Refuse execution without isolation, even for an empty list. Never inherit `OPENROUTER_API_KEY`. |
 | Web | Check cache paths including individual files during refresh and cleanup. Apply separate [network checks](#web-search-and-fetch) to URLs. |
 | User-directed `:export` | The user chooses the destination outside model-tool checks. Refuse overwrites and create owner-only files. |
@@ -342,17 +349,26 @@ glob add one only for a nonzero exit, truncation or more results.
   Show 100 matches by default, up to 500. The walk caps at 20,000 candidate
   files and reports incomplete searches. `glob` sorts and shows up to 200
   matches, with a lower bound on totals beyond the 100,000 scan guard.
+  An unreadable search root fails the glob. For unreadable subfolders,
+  keep the matches found elsewhere and report the gaps.
   Broad traversal skips directory symlinks, `.git` and `node_modules`.
   Explicit patterns may include the latter two.
 - `edit` and `write` distinguish missing content from an explicit empty
   string. They follow symlinks to regular files, preserving the link and
   target permissions. Refuse dangling links and special files. Require
   exact edits and limit both input and output to 16 MiB for `edit`.
-  Ambiguous matches return up to five previews. Write approval reflects
-  the effective final newline. Check cancellation before atomic replacement.
+  Ambiguous matches return up to five previews. Approval shows the final
+  newline status of a write or of both sides of an edit. Mark a clipped
+  first line and count only fully hidden lines as omitted.
+  Check cancellation before atomic replacement.
   Concurrent writers can still change a file between checks.
 
 ### Shell and job lifetime
+
+One Bubblewrap mask covers a protected folder and all its descendants.
+For a missing protected path, Bash hides the nearest existing parent
+for that launch. Arken creates no placeholder on the host. If the mask
+would hide the working folder, Arken refuses the command.
 
 Foreground and background Bash commands start in a new OS session without
 a controlling terminal. Helpers that open `/dev/tty` cannot write over the
@@ -387,6 +403,11 @@ and replay validation check path protection, regular files, a 5 MiB limit
 and PNG, JPEG, WebP or GIF signatures. A signature cannot establish that
 a decoder will accept a damaged file. The displayed count describes stored
 attachments. It cannot establish provider delivery.
+
+Arken removes temporary files it created from clipboard pixels after a
+successful snapshot, when attachments are cleared or on orderly shutdown.
+If a group of attachments fails, valid staged images remain available for
+retry. Attaching an existing file leaves the original in place.
 
 A tool’s image belongs to its result entry. OpenRouter tool messages carry
 text, so native images follow the complete result group in a labelled
@@ -463,8 +484,10 @@ filenames and share the [disk budget](STORAGE.md#keeping-and-clearing-files).
 ### Isolated PDF extraction
 
 Content type or a PDF signature selects the PDF download budget. A filename
-alone is insufficient. The saved file and session folder are checked on
-reuse. Extraction reads embedded text and reports truncation, page count,
+alone is insufficient. The SHA-256 digest of the bytes names the saved PDF.
+A revised PDF at the same URL gets a new path. Both versions count towards
+the disk budget. The saved file and session folder are checked on reuse.
+Extraction reads embedded text and reports truncation, page count,
 source URL and the saved location. HTML fetches do not execute JavaScript.
 There is no OCR.
 
@@ -622,6 +645,11 @@ defines availability. After failure the picker can fall back to stale data
 and configured models. `CachedModelInfo` serves the picker, footer and
 request capability checks offline, so stale reasoning metadata may apply
 until refresh. Configuration alone determines trust.
+
+Context checks use the same authenticated catalogue as the picker, even
+on the first piped request. If a lookup fails or the model is missing,
+reuse a stale window or a temporary estimate for one minute before retrying.
+Cancellation permits an immediate retry.
 
 ## Interface
 

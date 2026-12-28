@@ -61,7 +61,7 @@ func (m mainScreen) renderPermDialog() string {
 	rows, page := m.permissionRows()
 	offset := min(max(0, m.perm.offset), max(0, len(rows)-page))
 	title := "Permission"
-	if m.perm.tool == "web" && m.svc.A.ResearchMode() {
+	if m.perm.tool == "web" && m.svc.SessionResearch(m.sessID) {
 		title = "Permission · Discuss mode"
 	}
 	inner := []string{
