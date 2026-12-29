@@ -25,7 +25,7 @@ func ReadInstruction(path string) (string, error) {
 	if !filepath.IsAbs(path) || !utf8.ValidString(path) {
 		return "", errors.New("invalid instruction path")
 	}
-	if _, blocked := tools.IsPathProtected(path); blocked {
+	if tools.CheckPath(path).Blocked() {
 		return "", errors.New("protected path")
 	}
 	info, err := os.Stat(path)

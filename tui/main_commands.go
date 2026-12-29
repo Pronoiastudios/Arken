@@ -182,7 +182,7 @@ func (m mainScreen) send(val string) (mainScreen, tea.Cmd) {
 		if m.queue > 0 {
 			m.setTransient(fmt.Sprintf("Message queued · %d waiting", m.queue))
 		}
-		return m, m.pump()
+		return m, nil
 	}
 	m.clearTurnCost()
 	m.localUser = val
@@ -193,5 +193,5 @@ func (m mainScreen) send(val string) (mainScreen, tea.Cmd) {
 	m.perTurn = ""
 	m.streaming = true
 	m.turnStart = time.Now()
-	return m, m.pump()
+	return m, nil
 }

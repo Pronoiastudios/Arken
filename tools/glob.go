@@ -63,13 +63,18 @@ func runGlob(ctx context.Context, raw json.RawMessage) (string, error) {
 		}
 	}
 	base := root
+	literalDepth := 0
 	for _, seg := range segs {
 		if !explicitSeg(seg) {
 			break
 		}
 		base = filepath.Join(base, seg)
+		literalDepth++
 	}
-	w := globWalk{root: base, ctx: ctx, skipped: map[string]bool{}, seen: map[string]bool{}, visited: map[globVisit]bool{}}
+	w := globWalk{
+		root: base, literalDepth: literalDepth, ctx: ctx,
+		skipped: map[string]bool{}, seen: map[string]bool{}, visited: map[globVisit]bool{},
+	}
 	if err := w.walk(root, segs, 0); err != nil {
 		return "", err
 	}
@@ -78,7 +83,7 @@ func runGlob(ctx context.Context, raw json.RawMessage) (string, error) {
 
 	note := ""
 	if len(w.skipped) > 0 {
-		note = fmt.Sprintf("\n[glob incomplete: unreadable directories skipped=%d]", len(w.skipped))
+		note = fmt.Sprintf("\n[glob incomplete: unreadable paths skipped=%d]", len(w.skipped))
 	}
 	if len(out) == 0 {
 		return "(no matches)" + note, nil
@@ -137,13 +142,27 @@ type globVisit struct {
 	depth int
 }
 type globWalk struct {
-	root    string
-	ctx     context.Context
-	out     []string
-	seen    map[string]bool
-	visited map[globVisit]bool
-	capped  bool
-	skipped map[string]bool
+	root         string
+	literalDepth int
+	ctx          context.Context
+	out          []string
+	seen         map[string]bool
+	visited      map[globVisit]bool
+	capped       bool
+	skipped      map[string]bool
+}
+
+// Only failures in the literal search root abort the whole search.
+// Descendants can appear more than once in a recursive pattern.
+func (w *globWalk) skip(path string, required bool) (bool, error) {
+	check := CheckPath(path)
+	if check.Err != nil {
+		if required {
+			return true, check.Err
+		}
+		w.skipped[path] = true
+	}
+	return check.Blocked(), nil
 }
 
 func (w *globWalk) walk(dir string, segs []string, depth int) error {
@@ -158,16 +177,16 @@ func (w *globWalk) walk(dir string, segs []string, depth int) error {
 		return nil
 	}
 	w.visited[visit] = true
-	if _, blocked := protectedRoot(dir); blocked {
-		return nil
+	if skip, err := w.skip(dir, depth <= w.literalDepth); skip {
+		return err
 	}
 	seg := segs[depth]
 	// Literal prefixes support parents and explicitly named symlink directories.
 	// Recursive/wildcard traversal never follows directory links.
 	if explicitSeg(seg) {
 		full := filepath.Join(dir, seg)
-		if _, blocked := protectedRoot(full); blocked {
-			return nil
+		if skip, err := w.skip(full, depth < w.literalDepth); skip {
+			return err
 		}
 		info, err := os.Stat(full)
 		if errors.Is(err, os.ErrNotExist) {
@@ -211,7 +230,12 @@ func (w *globWalk) walk(dir string, segs []string, depth int) error {
 			break
 		}
 		full := filepath.Join(dir, e.Name())
-		if _, blocked := protectedRoot(full); blocked {
+		if seg != "**" {
+			if ok, _ := filepath.Match(seg, e.Name()); !ok {
+				continue
+			}
+		}
+		if skip, _ := w.skip(full, false); skip {
 			continue
 		}
 		if seg == "**" {
@@ -223,10 +247,6 @@ func (w *globWalk) walk(dir string, segs []string, depth int) error {
 			if !e.IsDir() && depth == len(segs)-1 {
 				w.addRegular(full, e)
 			}
-			continue
-		}
-		ok, _ := filepath.Match(seg, e.Name())
-		if !ok {
 			continue
 		}
 		if depth == len(segs)-1 {

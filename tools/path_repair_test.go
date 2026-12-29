@@ -125,7 +125,7 @@ func TestBashNestedAndFutureMasks(t *testing.T) {
 		t.Fatal(err)
 	}
 	setProtectedRoots([]string{child, alias, parent, parent})
-	if _, blocked := protectedRoot(filepath.Join(futureDir, "new", "file")); !blocked {
+	if !CheckPath(filepath.Join(futureDir, "new", "file")).Blocked() {
 		t.Fatal("dangling link target unprotected")
 	}
 	out, err := runBash(context.Background(), mustJSON(t, map[string]string{
@@ -162,5 +162,33 @@ func TestGlobReportsUnreadableSubtree(t *testing.T) {
 	}
 	if _, err := search("locked/*.txt"); err == nil {
 		t.Fatal("unreadable root reported success")
+	}
+}
+
+func TestSearchDistinguishesUnresolvedAndProtectedPaths(t *testing.T) {
+	dir := t.TempDir()
+	setRegistryDir(t, NewRegistry(), dir)
+	for _, name := range []string{"kept.txt", "hidden.txt"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("needle"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setProtectedRoots([]string{filepath.Join(dir, "hidden.txt")})
+	defer setProtectedRoots(nil)
+	for _, loop := range []bool{false, true} {
+		if loop {
+			if err := os.Symlink("loop.txt", filepath.Join(dir, "loop.txt")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, tc := range []struct {
+			tool    Tool
+			pattern string
+		}{{GlobTool(), "*.txt"}, {GrepTool(), "needle"}} {
+			out, err := tc.tool.Run(context.Background(), mustJSON(t, map[string]string{"pattern": tc.pattern}))
+			if err != nil || !strings.Contains(out, "kept.txt") || strings.Contains(out, "hidden.txt") || strings.Contains(out, "incomplete") != loop {
+				t.Errorf("%s loop=%t: %q, %v", tc.tool.Name, loop, out, err)
+			}
+		}
 	}
 }

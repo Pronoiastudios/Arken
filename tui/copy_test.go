@@ -7,6 +7,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"harness/agent"
 	"harness/session"
 )
 
@@ -255,7 +256,10 @@ func TestCtrlCCopiesDraftWithoutChangingInput(t *testing.T) {
 	var captured string
 	clipboardWrite = func(text string) error { captured = text; return nil }
 	for _, streaming := range []bool{false, true} {
-		m.streaming = streaming
+		if streaming {
+			m, _ = m.Update(eventMsg{agent.Event{Kind: agent.EventTurnStarted, TurnID: "copy"}})
+			defer m.stopReader()
+		}
 		next, cmd := m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
 		if cmd == nil {
 			t.Fatal("Ctrl+C did not copy draft")

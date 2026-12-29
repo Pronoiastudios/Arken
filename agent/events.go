@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"time"
+
+	"harness/session"
 )
 
 type EventKind int
@@ -26,6 +28,8 @@ const (
 	EventLoopSuspected
 	// Published after a Bash approval has enabled session-wide YOLO.
 	EventYoloEnabled
+	// A provider response has been saved, before tool execution or retry.
+	EventResponseCost
 )
 
 type Event struct {
@@ -47,6 +51,7 @@ type Event struct {
 	Summary     string
 	IsError     bool
 	Usage       TurnUsage
+	Cost        *session.ResponseCost
 	Retry       *RetryStatus
 	Reply       chan bool
 }
@@ -58,6 +63,13 @@ func (a *Agent) SetEventHandler(fn func(Event)) {
 func (a *Agent) emit(ev Event) {
 	if a.events != nil {
 		a.events(ev)
+	}
+}
+
+func (a *Agent) emitResponseCost(e session.Entry) {
+	if len(e.RawResponse) != 0 && a.events != nil {
+		cost := e.ResponseCost()
+		a.emit(Event{Kind: EventResponseCost, Cost: &cost})
 	}
 }
 

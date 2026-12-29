@@ -271,7 +271,7 @@ func (m mainScreen) branchKey(msg tea.KeyPressMsg) (mainScreen, tea.Cmd) {
 			op.Finish(err, summary)
 			return nil
 		}
-		return m, tea.Batch(work, m.pump(), m.startAnimation())
+		return m, work
 	}
 	return m, nil
 }
@@ -320,7 +320,7 @@ func (m mainScreen) handleBranchDone(msg branchDoneMsg) (mainScreen, tea.Cmd) {
 		m.setTransient("(jumped · " + firstLine(msg.summary) + ")")
 	}
 	m.renders()
-	return m, m.startAnimation()
+	return m, nil
 }
 
 // sessIDLeaf returns the current leaf id of the session.

@@ -92,7 +92,7 @@ func (m mainScreen) confirmModelSwitch() (mainScreen, tea.Cmd) {
 	}
 	if model, yolo, err := m.svc.SyncModelTrustErr(m.sessID); err != nil {
 		m.setNotice(err.Error())
-		return m, m.startAnimation()
+		return m, nil
 	} else {
 		m.model, m.yolo = model, yolo
 	}
@@ -105,7 +105,7 @@ func (m mainScreen) confirmModelSwitch() (mainScreen, tea.Cmd) {
 		m.setTransient("(switched to " + modelLabelFor(m.svc.A, selected) + " — yolo off)")
 	}
 	m.renders()
-	return m, m.startAnimation()
+	return m, nil
 }
 
 func (m mainScreen) renderModelPopup() string {

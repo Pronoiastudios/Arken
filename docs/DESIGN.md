@@ -325,7 +325,7 @@ errors. Different operations enforce it at different points.
 | Operation | Enforcement |
 | --- | --- |
 | File tools and local images | Check explicit targets, including direct tool entry points. |
-| Discovery | Prune protected trees before descent. Searches with only protected matches return an empty result. If protection cannot be resolved, `glob` and the `@` finder report the failure. |
+| Discovery | Prune protected trees before descent. Searches with only protected matches return an empty result. Invalid protection settings stop discovery. When a single entry cannot be resolved, `glob`, `grep` and the `@` finder skip it, keep readable matches and report an incomplete search. |
 | Bash | Mask protected roots in Bubblewrap. Refuse execution without isolation, even for an empty list. Never inherit `OPENROUTER_API_KEY`. |
 | Web | Check cache paths including individual files during refresh and cleanup. Apply separate [network checks](#web-search-and-fetch) to URLs. |
 | User-directed `:export` | The user chooses the destination outside model-tool checks. Refuse overwrites and create owner-only files. |
@@ -624,7 +624,14 @@ failures without output, generation ID or usage are excluded. Summaries
 count separately in session accounting. Reserve 100% for positive input
 with every token reported cached.
 
-Spend adds returned costs. A missing cost remains unresolved. A
+The footer shows the turn cost followed by the session total. Both update
+after each saved response, including retries and automatic summaries.
+An approval dialog leaves the amounts visible when space permits. Arken
+does not estimate the cost of a streaming response. The turn amount stays
+visible until the next turn starts and clears on resume. A missing charge
+for the turn adds an amber `(incomplete)` marker.
+
+Arken counts each response once by entry ID. A missing cost remains unresolved. A
 [background worker](../agent/cost_recovery.go) looks up missing charges
 by generation ID on completion and resume. Lookups have a ten-second
 deadline and up to six attempts with backoff. They survive turn cancellation
@@ -646,7 +653,12 @@ and configured models. `CachedModelInfo` serves the picker, footer and
 request capability checks offline, so stale reasoning metadata may apply
 until refresh. Configuration alone determines trust.
 
-Context checks use the same authenticated catalogue as the picker, even
+The picker, context checks, reasoning and vision share one in-memory
+catalogue. If saving fails, the picker reports the error and the process
+keeps the refreshed data. Another process can replace the cache on disk
+and refresh this snapshot. Estimated windows stay out of the catalogue.
+
+Context checks use the authenticated catalogue even
 on the first piped request. If a lookup fails or the model is missing,
 reuse a stale window or a temporary estimate for one minute before retrying.
 Cancellation permits an immediate retry.
@@ -660,6 +672,9 @@ are the state and rendering constraints behind them.
 
 ### Rendering, selection and navigation
 
+- After each update or rejoin, check for active work and buffered events.
+  Keep at most one event reader and one animation timer. Pickers can pause
+  animation while events continue. Retire the reader on screen replacement.
 - Match session events and rendered blocks by identity. The screen derives
   its transcript from active context. A full export uses the chronological
   branch. `:copy turn` uses execution identity to include the original task,

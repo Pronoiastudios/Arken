@@ -45,11 +45,11 @@ func TestEscapeCancelsMaintenanceBeforeWorkerStarts(t *testing.T) {
 			m.main.turnID = "previous-completed-turn"
 			var cmd tea.Cmd
 			if kind == "compact" {
-				m.main, cmd = runCompact(m.main)
+				m.main.input.SetValue(":compact")
 			} else {
 				m.main, _ = m.main.openBranch()
-				m.main, cmd = m.main.branchKey(keyPress(tea.KeyEnter, 0))
 			}
+			m.main, cmd = m.main.Update(keyPress(tea.KeyEnter, 0))
 			op := m.main.maintenance
 			if op == nil {
 				t.Fatal("operation not tracked by UI")

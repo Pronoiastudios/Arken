@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
-	"unicode/utf8"
 )
 
 const (
@@ -89,8 +88,8 @@ func runGrep(ctx context.Context, raw json.RawMessage) (string, error) {
 	} else {
 		target = absPath(target)
 	}
-	if root, blocked := protectedRoot(target); blocked {
-		return "", fmt.Errorf("grep refuses to touch %s (protected path)", root)
+	if err := checkFileAccess("grep", target); err != nil {
+		return "", err
 	}
 	info, err := os.Stat(target)
 	if err != nil {
@@ -110,6 +109,13 @@ func runGrep(ctx context.Context, raw json.RawMessage) (string, error) {
 	var files []string
 	scanLimited := false
 	skipped := 0
+	skipPath := func(path string) bool {
+		check := CheckPath(path)
+		if check.Err != nil {
+			skipped++
+		}
+		return check.Blocked()
+	}
 	switch {
 	case !info.IsDir():
 		if !info.Mode().IsRegular() {
@@ -126,7 +132,7 @@ func runGrep(ctx context.Context, raw json.RawMessage) (string, error) {
 				return nil
 			}
 			if p != target {
-				if _, blocked := protectedRoot(p); blocked {
+				if skipPath(p) {
 					if d.IsDir() {
 						return filepath.SkipDir
 					}
@@ -170,7 +176,7 @@ func runGrep(ctx context.Context, raw json.RawMessage) (string, error) {
 	shown := 0
 	total := 0
 	for _, f := range files {
-		if _, blocked := protectedRoot(f); blocked {
+		if skipPath(f) {
 			continue
 		}
 		if err := ctx.Err(); err != nil {
@@ -248,18 +254,7 @@ func grepFile(ctx context.Context, w *strings.Builder, re *regexp.Regexp, path s
 			if emitted >= budget {
 				continue
 			}
-			text := line
-			if len(text) > grepMaxLineLen {
-				end := grepMaxLineLen
-				for end > 0 && !utf8.RuneStart(text[end]) {
-					end--
-				}
-				text = append(append([]byte(nil), text[:end]...), []byte(" [...line truncated]")...)
-			}
-			// Verbatim: indentation is semantic; never trim whitespace so
-			// output stays copy-pasteable into edit. The 500-byte clip
-			// above is preview-only; read the file for exact text.
-			fmt.Fprintf(w, "%s:%d: %s\n", path, lineNo, string(text))
+			fmt.Fprintf(w, "%s:%d: %s\n", path, lineNo, matchPreview(line))
 			emitted++
 		}
 	}

@@ -55,8 +55,8 @@ func PathFloor(protected []string) FloorFunc {
 		if raw == "" {
 			raw = execDir()
 		}
-		if root, blocked := protectedRoot(raw); blocked {
-			return true, fmt.Sprintf("%s refuses to touch %s (protected path)", tool, root)
+		if err := checkFileAccess(tool, raw); err != nil {
+			return true, err.Error()
 		}
 		return false, ""
 	}

@@ -90,7 +90,7 @@ func TestRunTurnAlertsOnceAndContinuesRepeatingToolsAndText(t *testing.T) {
 			var reqs []chatRequest
 			srv := scriptedServer(t, steps, &reqs)
 			ag, st, _ := testAgent(t, srv)
-			ag.windows["test/model"] = 100000
+			seedContextWindow(ag, "test/model", 100000)
 			ag.reg = tools.NewRegistry()
 			executions := 0
 			if err := ag.reg.Register(tools.Tool{Name: "read", Run: func(context.Context, json.RawMessage) (string, error) { executions++; return "same result", nil }}); err != nil {

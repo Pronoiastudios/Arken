@@ -91,7 +91,7 @@ func (w *WebsearchTool) getFetch(key string) (Result, bool) {
 		if e.savedDir != execDir() {
 			return Result{}, false
 		}
-		if _, blocked := protectedRoot(e.savedPath); blocked {
+		if CheckPath(e.savedPath).Blocked() {
 			return Result{}, false
 		}
 		info, err := os.Lstat(e.savedPath)
@@ -133,7 +133,7 @@ func (w *WebsearchTool) putFetchEntry(key string, entry fetchCacheEntry) {
 // foreign non-PDF files are left alone, and stale download temps are
 // cleaned. Best-effort: failures are ignored and never fail the save.
 func sweepWebcache(dir, keep string, budget int64) (evicted int) {
-	if _, blocked := protectedRoot(dir); blocked {
+	if CheckPath(dir).Blocked() {
 		return 0
 	}
 	entries, err := os.ReadDir(dir)
@@ -152,7 +152,7 @@ func sweepWebcache(dir, keep string, budget int64) (evicted int) {
 			continue
 		}
 		name := e.Name()
-		if _, blocked := protectedRoot(filepath.Join(dir, name)); blocked {
+		if CheckPath(filepath.Join(dir, name)).Blocked() {
 			continue
 		}
 		info, ierr := e.Info()
@@ -182,7 +182,7 @@ func sweepWebcache(dir, keep string, budget int64) (evicted int) {
 		if total <= budget {
 			break
 		}
-		if _, blocked := protectedRoot(filepath.Join(dir, c.name)); blocked {
+		if CheckPath(filepath.Join(dir, c.name)).Blocked() {
 			continue
 		}
 		if os.Remove(filepath.Join(dir, c.name)) == nil {
@@ -239,8 +239,8 @@ func (w *WebsearchTool) writeCacheFile(fname string, body []byte) (string, os.Fi
 		dir = filepath.Join(execDir(), "webcache")
 	}
 	dest := filepath.Join(dir, fname)
-	if root, blocked := protectedRoot(dest); blocked {
-		return "", nil, fmt.Errorf("web refuses to save downloads under protected path %s", root)
+	if err := checkFileAccess("web", dest); err != nil {
+		return "", nil, err
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", nil, fmt.Errorf("could not create web cache %s: %v", dir, err)
@@ -267,9 +267,9 @@ func (w *WebsearchTool) writeCacheFile(fname string, body []byte) (string, os.Fi
 		os.Remove(tmpName)
 		return "", nil, fmt.Errorf("could not save download: %v", err)
 	}
-	if root, blocked := protectedRoot(dest); blocked {
+	if err := checkFileAccess("web", dest); err != nil {
 		os.Remove(tmpName)
-		return "", nil, fmt.Errorf("web refuses to save downloads under protected path %s", root)
+		return "", nil, err
 	}
 	if err := os.Rename(tmpName, dest); err != nil {
 		os.Remove(tmpName)

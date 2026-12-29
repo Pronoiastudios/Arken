@@ -26,7 +26,7 @@ func runJobs(m mainScreen) (mainScreen, tea.Cmd) {
 	if len(jobs) > 0 {
 		m.jobs.selected = jobs[0].ID
 	}
-	return m, m.startAnimation()
+	return m, nil
 }
 
 func (m mainScreen) jobRows() []tools.JobInfo {

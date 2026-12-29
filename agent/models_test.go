@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -173,4 +174,37 @@ func TestStaleWindowOfflineBackoff(t *testing.T) {
 	if hits.Load() != 1 || !readWindowCacheFile(path).Models["test/model"].FetchedAt.Equal(stale.FetchedAt) {
 		t.Fatal("stale age changed or lookup repeated")
 	}
+}
+
+// A successful refresh must remain usable for the whole request even when
+// the catalogue can't be persisted for the next process.
+func TestCapabilitiesSurviveCacheWriteFailure(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Write([]byte(`{"data":[{"id":"test/model","context_length":125000,
+			"architecture":{"input_modalities":["text","image"]},
+			"supported_parameters":["reasoning"],"reasoning":{"supported_efforts":["high"]}}]}`))
+	}))
+	defer srv.Close()
+	a, _, _ := testAgent(t, srv)
+	// Renaming a file over a directory fails even as root.
+	a.SetModelsCachePath(t.TempDir())
+	models, err := a.ModelCatalog(context.Background())
+	if !errors.Is(err, ErrCatalogSave) || len(models) != 1 || !models[0].Accepts("image") {
+		t.Fatalf("expected a loaded catalogue with a save warning: %v %v", models, err)
+	}
+	if a.contextWindow(context.Background()) != 125000 || !a.supportsVision("test/model") || a.effectiveReasoning("test/model", "high") == nil {
+		t.Fatal("request lost the capabilities shown by the picker")
+	}
+	if models, err := a.ModelCatalog(context.Background()); !errors.Is(err, ErrCatalogSave) || len(models) != 1 || hits.Load() != 1 {
+		t.Fatal("reopening the picker discarded a fresh in-memory catalogue")
+	}
+}
+
+func seedContextWindow(a *Agent, id string, length int64) {
+	if a.catalog.Models == nil {
+		a.catalog = newCatalog(nil)
+	}
+	a.catalog.Models[id] = windowCache{Model: id, ContextLength: length, FetchedAt: a.catalog.CatalogFetchedAt}
 }

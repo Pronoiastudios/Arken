@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"unicode/utf8"
 )
 
 type editArgs struct {
@@ -63,8 +62,8 @@ func runEdit(ctx context.Context, raw json.RawMessage) (string, error) {
 		return "", err
 	}
 	a.Path = resolved
-	if root, blocked := protectedRoot(a.Path); blocked {
-		return "", fmt.Errorf("edit refuses to touch %s (protected path)", root)
+	if err := checkFileAccess("edit", a.Path); err != nil {
+		return "", err
 	}
 	f, info, err := openRegular(a.Path)
 	if err != nil {
@@ -130,21 +129,8 @@ func editAmbiguityError(path, content, oldString string, count int) string {
 		if endRel >= 0 {
 			end = abs + endRel
 		}
-		preview := clipEditPreview(content[start:end])
+		preview := matchPreview(content[start:end])
 		fmt.Fprintf(&b, "\n%s:%d: %s", path, lineNo, preview)
 	}
 	return b.String()
-}
-
-// clipEditPreview truncates a preview line to the shared grep budget without
-// splitting a UTF-8 sequence. Verbatim: no whitespace trimming.
-func clipEditPreview(line string) string {
-	if len(line) <= grepMaxLineLen {
-		return line
-	}
-	end := grepMaxLineLen
-	for end > 0 && !utf8.RuneStart(line[end]) {
-		end--
-	}
-	return line[:end] + " [...line truncated]"
 }

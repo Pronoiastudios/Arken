@@ -41,7 +41,7 @@ func (m *mainScreen) stopReader() {
 }
 
 func (m *mainScreen) pump() tea.Cmd {
-	if m.reader != nil || m.batching {
+	if m.reader != nil {
 		return nil
 	}
 	r := &eventReader{stop: make(chan struct{})}
@@ -77,14 +77,14 @@ func (m mainScreen) handleEvent(ev agent.Event) (mainScreen, tea.Cmd) {
 		return m, nil
 	}
 	if ev.OperationID != "" && (m.maintenance == nil || m.maintenance.ID != ev.OperationID) {
-		return m, m.pump()
+		return m, nil
 	}
 	if m.finishedTurns == nil {
 		m.finishedTurns = map[string]bool{}
 	}
 	if ev.TurnID != "" && (m.finishedTurns[ev.TurnID] ||
 		(ev.Kind != agent.EventTurnStarted && ev.Kind != agent.EventHistoryChanged && m.turnID != "" && ev.TurnID != m.turnID)) {
-		return m, m.pump()
+		return m, nil
 	}
 	var notification tea.Cmd
 	switch ev.Kind {
@@ -143,6 +143,11 @@ func (m mainScreen) handleEvent(ev agent.Event) (mainScreen, tea.Cmd) {
 		m.follow = m.mayFollow()
 		m.stream = newStreamMD(m.md)
 		m.refreshQueue()
+	case agent.EventResponseCost:
+		if m.streaming && ev.TurnID == m.turnID && ev.Cost != nil {
+			m.recordTurnCost(*ev.Cost)
+		}
+		return m, nil
 	case agent.EventChunk:
 		m.appendEventPart(ev, kindAsst)
 		if m.follow || (m.vp.AtBottom() && m.mayFollow()) {
@@ -259,13 +264,18 @@ func (m mainScreen) handleEvent(ev agent.Event) (mainScreen, tea.Cmd) {
 		}
 	}
 	m.renders()
-	if m.batching {
-		return m, notification
+	return m, notification
+}
+
+// Decide once after applying the entire update, including any queued
+// promotions. A settled turn may still have events waiting for this screen.
+// Background jobs can animate without needing a conversation reader.
+func (m *mainScreen) watchActivity() tea.Cmd {
+	var read tea.Cmd
+	if m.reader == nil && (m.streaming || m.queue > 0 || m.maintenance != nil || m.svc.NeedsEventPump(m.sessID)) {
+		read = m.pump()
 	}
-	if m.streaming || m.queue > 0 || m.maintenance != nil || m.svc.NeedsEventPump(m.sessID) {
-		return m, tea.Batch(notification, m.pump(), m.startAnimation())
-	}
-	return m, tea.Batch(notification, m.startAnimation())
+	return tea.Batch(read, m.startAnimation())
 }
 
 func animationTick(tick animationTickMsg) tea.Cmd {

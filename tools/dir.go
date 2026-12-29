@@ -118,29 +118,43 @@ func setProtectedRoots(paths []string) {
 	protectedState.mu.Unlock()
 }
 
-func protectedRoot(path string) (string, bool) {
+// PathCheck distinguishes a deliberate exclusion from a failed check.
+// Both block access. Searches silently prune only deliberate exclusions.
+type PathCheck struct {
+	root string
+	Err  error
+}
+
+func (c PathCheck) Blocked() bool { return c.root != "" || c.Err != nil }
+
+func CheckPath(path string) PathCheck {
 	protectedState.mu.RLock()
 	defer protectedState.mu.RUnlock()
 	if protectedState.err != nil {
-		return "unavailable protection: " + protectedState.err.Error(), true
+		return PathCheck{Err: fmt.Errorf("unavailable protection: %w", protectedState.err)}
 	}
 	resolved, err := canonicalPath(path)
 	if err != nil {
-		return "unresolvable path: " + path, true
+		return PathCheck{Err: fmt.Errorf("cannot resolve path %s", path)}
 	}
 	for _, root := range protectedState.roots {
 		if underRoot(resolved, root) {
-			return root, true
+			return PathCheck{root: root}
 		}
 	}
-	return "", false
+	return PathCheck{}
 }
 
-// IsPathProtected exposes the same canonical hard floor used by the model
-// tools to user-facing discovery surfaces. Callers must prune a protected
-// directory rather than walking it and filtering the results afterward.
-func IsPathProtected(path string) (root string, blocked bool) {
-	return protectedRoot(path)
+// Apply the same refusal before approval and immediately before use.
+func checkFileAccess(tool, path string) error {
+	check := CheckPath(path)
+	if check.Err != nil {
+		return fmt.Errorf("%s unavailable: %w", tool, check.Err)
+	}
+	if check.root != "" {
+		return fmt.Errorf("%s refuses to touch %s (protected path)", tool, check.root)
+	}
+	return nil
 }
 
 func protectionError() error {

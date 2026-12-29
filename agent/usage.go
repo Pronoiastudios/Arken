@@ -160,5 +160,6 @@ func (a *Agent) recordProviderUsage(sessID, parentID string, raw json.RawMessage
 	if err := a.store.Append(sessID, e); err != nil {
 		return fmt.Errorf("%w: could not save provider accounting: %w", ErrUnsaved, err)
 	}
+	a.emitResponseCost(e)
 	return nil
 }

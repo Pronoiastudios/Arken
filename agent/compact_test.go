@@ -58,7 +58,7 @@ func compactTestAgent(t *testing.T, srv *httptest.Server, override int64) (*Agen
 	}
 	var out strings.Builder
 	ag := New(cfg, st, "You work with a non-programmer.", reg, &out)
-	ag.windows["test/model"] = 100000
+	seedContextWindow(ag, "test/model", 100000)
 	return ag, st, &out
 }
 
@@ -847,7 +847,7 @@ func TestAutoCompactAfterInstructionChange(t *testing.T) {
 			start := len(reqs)
 			// A resumed turn must use the measurement from the previous request.
 			a = New(a.cfg, st, a.systemPrompt, a.reg, a.out)
-			a.windows["test/model"] = 100000
+			seedContextWindow(a, "test/model", 100000)
 			if err := a.RunTurn(t.Context(), id, "continue"); err != nil {
 				t.Fatal(err)
 			}

@@ -264,14 +264,8 @@ func (w *WebsearchTool) retrieve(ctx context.Context, a webArgs) (Result, error)
 		candidate := body
 		// A byte-budget cut can split the last UTF-8 rune. Judge the
 		// complete prefix, not that incomplete suffix, when choosing UTF-8.
-		if downloadTruncated && len(candidate) > 0 {
-			start := len(candidate) - 1
-			for start > 0 && len(candidate)-start < utf8.UTFMax && !utf8.RuneStart(candidate[start]) {
-				start--
-			}
-			if !utf8.FullRune(candidate[start:]) {
-				candidate = candidate[:start]
-			}
+		if downloadTruncated {
+			candidate = BytePrefix(body, len(body))
 		}
 		if utf8.Valid(candidate) {
 			decodeBody = candidate

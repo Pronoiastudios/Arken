@@ -62,7 +62,7 @@ func TestContextRecoveryRetriesOnceWithoutDuplicatingWork(t *testing.T) {
 			}})
 			tr := seedHistory(t, st, 4)
 			if mode == "model-switch" {
-				a.windows["test/smaller"] = 20000
+				seedContextWindow(a, "test/smaller", 20000)
 				if _, err := a.SwitchModel(tr.Header.ID, "test/smaller"); err != nil {
 					t.Fatal(err)
 				}
@@ -234,7 +234,7 @@ func TestContextRecoveryRejectsUnsafeRetries(t *testing.T) {
 			}))
 			defer srv.Close()
 			a, st, _ := compactTestAgent(t, srv, 60000)
-			a.windows["test/model"] = 10000
+			seedContextWindow(a, "test/model", 10000)
 			tr := seedHistory(t, st, 4)
 			prompt := "continue"
 			if mode == "active-turn-too-large" {
@@ -263,7 +263,7 @@ func TestCompactionFitsSmallDestinationWithoutSplittingCurrentTurn(t *testing.T)
 	defer srv.Close()
 	a, st, _ := compactTestAgent(t, srv, 60000)
 	a.reg = tools.NewRegistry()
-	a.windows["test/model"] = 6000
+	seedContextWindow(a, "test/model", 6000)
 	tr := seedHistory(t, st, 1)
 	parent := tr.TipID()
 	for i := 0; i < 4; i++ {

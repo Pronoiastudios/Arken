@@ -3,15 +3,19 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 )
+
+var ErrCatalogSave = errors.New("model list loaded but cache could not be saved")
 
 const fallbackContextWindow = 32768
 
@@ -249,65 +253,82 @@ func decimalZero(value string) bool {
 	return err == nil && n == 0
 }
 
+type windowFallback struct {
+	length  int64
+	retryAt time.Time
+}
+
+// The disk file seeds the catalogue and can be replaced by another Arken
+// process. Keep the last usable snapshot if storage is unavailable.
+// Callers hold windowMu. Published snapshots are never modified.
+func (a *Agent) catalogLocked() windowCacheFile {
+	if a.modelsCache == "" {
+		return a.catalog
+	}
+	info, err := os.Stat(a.modelsCache)
+	if err != nil || !info.Mode().IsRegular() {
+		return a.catalog
+	}
+	if old := a.catalogFile; old != nil && os.SameFile(info, old) && info.Size() == old.Size() && info.ModTime().Equal(old.ModTime()) {
+		return a.catalog
+	}
+	if disk := readWindowCacheFile(a.modelsCache); disk != nil {
+		if a.catalogSaveErr != nil && !disk.CatalogFetchedAt.After(a.catalog.CatalogFetchedAt) {
+			return a.catalog
+		}
+		a.catalogSaveErr = nil
+		a.catalog = *disk
+		a.catalogFile = info
+	}
+	return a.catalog
+}
+
+func (c windowCacheFile) freshWindow(id string) bool {
+	m := c.Models[id]
+	// A legacy length-only lookup may be newer than the last full
+	// catalogue. Use it offline, but refresh before trusting capabilities.
+	return m.ContextLength > 0 && c.ReasoningVersion == reasoningCacheVersion &&
+		!c.CatalogFetchedAt.IsZero() && !m.FetchedAt.After(c.CatalogFetchedAt) &&
+		time.Since(m.FetchedAt) < modelsCacheTTL
+}
+
 func (a *Agent) contextWindow(ctx context.Context, model ...string) int64 {
-	modelID := a.cfg.DefaultModel
+	id := a.cfg.DefaultModel
 	if len(model) > 0 && model[0] != "" {
-		modelID = model[0]
+		id = model[0]
 	}
 	a.windowMu.Lock()
-	window := a.windows[modelID]
-	fetchedAt := a.windowsFetched[modelID]
-	retry, failed := a.windowRetry[modelID]
-	if !failed && window > 0 && (fetchedAt.IsZero() || time.Since(fetchedAt) < modelsCacheTTL) {
+	cache := a.catalogLocked()
+	fallback := a.windowRetry[id]
+	if cache.freshWindow(id) {
 		a.windowMu.Unlock()
-		return window
+		return cache.Models[id].ContextLength
 	}
-	if time.Now().Before(retry) {
+	if time.Now().Before(fallback.retryAt) {
 		a.windowMu.Unlock()
-		if window > 0 {
-			return window
-		}
-		return fallbackContextWindow
-	}
-	cache := readWindowCacheFile(a.modelsCache)
-	if cache != nil {
-		entry := cache.Models[modelID]
-		if entry.ContextLength > 0 {
-			window, fetchedAt = entry.ContextLength, entry.FetchedAt
-			// Earlier versions wrote length-only entries independently of
-			// the catalog. Keep these for offline use, but refresh them.
-			if cache.ReasoningVersion == reasoningCacheVersion && !cache.CatalogFetchedAt.IsZero() &&
-				!fetchedAt.After(cache.CatalogFetchedAt) && time.Since(fetchedAt) < modelsCacheTTL {
-				a.windows[modelID], a.windowsFetched[modelID] = window, fetchedAt
-				a.windowMu.Unlock()
-				return window
-			}
-		}
+		return fallback.length
 	}
 	a.windowMu.Unlock()
 
-	// Use the same authenticated refresh and complete cache as the picker.
-	// Never hold the UI's read lock over the network.
+	// Never hold the UI's read lock over the network. A save warning
+	// doesn't invalidate the catalogue just received.
 	a.refreshCatalog(ctx)
 	a.windowMu.Lock()
 	defer a.windowMu.Unlock()
-	if fresh := a.windows[modelID]; fresh > 0 && a.windowRetry[modelID].IsZero() && time.Since(a.windowsFetched[modelID]) < modelsCacheTTL {
-		return fresh
+	if a.catalog.freshWindow(id) {
+		return a.catalog.Models[id].ContextLength
+	}
+	length := cache.Models[id].ContextLength
+	if length <= 0 {
+		length = fallback.length
+	}
+	if length <= 0 {
+		length = fallbackContextWindow
 	}
 	if ctx.Err() == nil {
-		// Back off without changing the age of stale data or persisting a guess.
-		a.windowRetry[modelID] = time.Now().Add(time.Minute)
-		if window > 0 {
-			a.windows[modelID] = window
-			// A length-only legacy lookup can have a recent timestamp
-			// without ever having confirmed model capabilities.
-			a.windowsFetched[modelID] = fetchedAt
-		}
+		a.windowRetry[id] = windowFallback{length, time.Now().Add(time.Minute)}
 	}
-	if window > 0 {
-		return window
-	}
-	return fallbackContextWindow
+	return length
 }
 
 func fetchModelCatalog(ctx context.Context, source *http.Client, baseURL, apiKey string) ([]ModelInfo, error) {
@@ -374,10 +395,11 @@ func fetchModelCatalog(ctx context.Context, source *http.Client, baseURL, apiKey
 	return models, nil
 }
 
-func writeModelCatalog(path string, models []ModelInfo) error {
+func newCatalog(models []ModelInfo) windowCacheFile {
 	fetchedAt := time.Now().UTC()
 	caches := make(map[string]windowCache, len(models))
 	for _, model := range models {
+		model = model.clone()
 		caches[model.ID] = windowCache{
 			Model: model.ID, Name: model.Name, ContextLength: model.ContextLength,
 			PromptPrice: model.PromptPrice, CompletionPrice: model.CompletionPrice,
@@ -386,9 +408,14 @@ func writeModelCatalog(path string, models []ModelInfo) error {
 			FetchedAt: fetchedAt,
 		}
 	}
-	return writeWindowCacheFile(path, &windowCacheFile{
+	return windowCacheFile{
 		Models: caches, CatalogFetchedAt: fetchedAt, ReasoningVersion: reasoningCacheVersion,
-	})
+	}
+}
+
+func writeModelCatalog(path string, models []ModelInfo) error {
+	cache := newCatalog(models)
+	return writeWindowCacheFile(path, &cache)
 }
 
 func writeWindowCacheFile(path string, cache *windowCacheFile) error {
@@ -414,13 +441,24 @@ func writeWindowCacheFile(path string, cache *windowCacheFile) error {
 	return os.Rename(f.Name(), path)
 }
 
+func (m ModelInfo) clone() ModelInfo {
+	m.SupportedParameters = slices.Clone(m.SupportedParameters)
+	m.InputModalities = slices.Clone(m.InputModalities)
+	if m.Reasoning != nil {
+		r := *m.Reasoning
+		r.SupportedEfforts = slices.Clone(r.SupportedEfforts)
+		m.Reasoning = &r
+	}
+	return m
+}
+
 func (c windowCache) publicInfo() ModelInfo {
 	return ModelInfo{
 		ID: c.Model, Name: c.Name, ContextLength: c.ContextLength,
 		PromptPrice: c.PromptPrice, CompletionPrice: c.CompletionPrice,
 		RequestPrice: c.RequestPrice, SupportedParameters: c.SupportedParameters,
 		InputModalities: c.InputModalities, Reasoning: c.Reasoning,
-	}
+	}.clone()
 }
 
 func readWindowCacheFile(path string) *windowCacheFile {
@@ -446,21 +484,12 @@ func readWindowCacheFile(path string) *windowCacheFile {
 // catalogue as a stale-but-useful fallback alongside the refresh error.
 func (a *Agent) ModelCatalog(ctx context.Context) ([]ModelInfo, error) {
 	a.windowMu.Lock()
-	cache := readWindowCacheFile(a.modelsCache)
-	if cache != nil && cache.ReasoningVersion == reasoningCacheVersion && !cache.CatalogFetchedAt.IsZero() && time.Since(cache.CatalogFetchedAt) < catalogCacheTTL {
-		models := catalogFromCache(cache)
-		for _, m := range models {
-			if m.ContextLength > 0 && !cache.Models[m.ID].FetchedAt.After(cache.CatalogFetchedAt) {
-				delete(a.windowRetry, m.ID)
-				a.windows[m.ID] = m.ContextLength
-				a.windowsFetched[m.ID] = cache.Models[m.ID].FetchedAt
-			}
-		}
-		a.windowMu.Unlock()
-		return models, nil
-	}
+	cache := a.catalogLocked()
+	saveErr := a.catalogSaveErr
 	a.windowMu.Unlock()
-
+	if cache.ReasoningVersion == reasoningCacheVersion && time.Since(cache.CatalogFetchedAt) < catalogCacheTTL {
+		return catalogFromCache(&cache), saveErr
+	}
 	return a.refreshCatalog(ctx)
 }
 
@@ -472,23 +501,24 @@ func (a *Agent) refreshCatalog(ctx context.Context) ([]ModelInfo, error) {
 	a.windowMu.Lock()
 	defer a.windowMu.Unlock()
 	if err == nil {
+		a.catalog = newCatalog(models)
+		a.catalogSaveErr = nil
 		for _, model := range models {
 			if model.ContextLength > 0 {
-				a.windows[model.ID] = model.ContextLength
-				a.windowsFetched[model.ID] = time.Now().UTC()
 				delete(a.windowRetry, model.ID)
 			}
 		}
 		if a.modelsCache != "" {
-			if cacheErr := writeModelCatalog(a.modelsCache, models); cacheErr != nil {
-				return models, fmt.Errorf("model list loaded but cache could not be saved: %w", cacheErr)
+			if cacheErr := writeWindowCacheFile(a.modelsCache, &a.catalog); cacheErr != nil {
+				a.catalogSaveErr = fmt.Errorf("%w: %w", ErrCatalogSave, cacheErr)
+				return models, a.catalogSaveErr
 			}
+			a.catalogFile, _ = os.Stat(a.modelsCache)
 		}
 		return models, nil
 	}
-	cached := cachedCatalog(a.modelsCache)
-	if len(cached) > 0 {
-		return cached, fmt.Errorf("OpenRouter refresh failed; showing cached models: %w", err)
+	if !a.catalog.CatalogFetchedAt.IsZero() {
+		return catalogFromCache(&a.catalog), fmt.Errorf("OpenRouter refresh failed; showing cached models: %w", err)
 	}
 	return nil, err
 }
@@ -500,23 +530,8 @@ func (a *Agent) RecentModels() ([]string, int) {
 func (a *Agent) CachedModelInfo(modelID string) (ModelInfo, bool) {
 	a.windowMu.Lock()
 	defer a.windowMu.Unlock()
-	cache := readWindowCacheFile(a.modelsCache)
-	if cache == nil {
-		return ModelInfo{}, false
-	}
-	entry, ok := cache.Models[modelID]
-	if !ok {
-		return ModelInfo{}, false
-	}
-	return entry.publicInfo(), true
-}
-
-func cachedCatalog(path string) []ModelInfo {
-	cache := readWindowCacheFile(path)
-	if cache == nil || cache.CatalogFetchedAt.IsZero() {
-		return nil
-	}
-	return catalogFromCache(cache)
+	entry, ok := a.catalogLocked().Models[modelID]
+	return entry.publicInfo(), ok
 }
 
 func catalogFromCache(cache *windowCacheFile) []ModelInfo {

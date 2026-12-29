@@ -96,20 +96,19 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			repaint = tea.ClearScreen
 		}
 		m.applyNav(msg)
-		var animation tea.Cmd
 		var catalog tea.Cmd
 		if m.screen == screenMain {
-			animation = m.main.startAnimation()
 			catalog = loadCatalog(m.agent)
 		}
 		if m.width > 0 && m.height > 0 {
-			return m, tea.Batch(m.updateActive(tea.WindowSizeMsg{Width: m.width, Height: m.height}), animation, catalog, repaint)
+			return m, tea.Batch(m.updateActive(tea.WindowSizeMsg{Width: m.width, Height: m.height}), catalog, repaint)
 		}
-		var render tea.Cmd
+		var render, activity tea.Cmd
 		if m.screen == screenMain {
+			activity = m.main.watchActivity()
 			render = m.main.startLayout()
 		}
-		return m, tea.Batch(animation, catalog, repaint, render)
+		return m, tea.Batch(activity, catalog, repaint, render)
 	}
 	return m, m.updateActive(msg)
 }

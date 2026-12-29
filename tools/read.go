@@ -58,8 +58,8 @@ func runRead(ctx context.Context, raw json.RawMessage) (string, error) {
 		return "", errors.New("path is required")
 	}
 	a.Path = absPath(a.Path)
-	if root, blocked := protectedRoot(a.Path); blocked {
-		return "", fmt.Errorf("read refuses to touch %s (protected path)", root)
+	if err := checkFileAccess("read", a.Path); err != nil {
+		return "", err
 	}
 	info, err := os.Stat(a.Path)
 	if err != nil {

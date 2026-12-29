@@ -228,7 +228,7 @@ func TestExportUserChosenPathExemptFromModelFloor(t *testing.T) {
 	tools.PathFloor([]string{protected})
 	t.Cleanup(func() { tools.PathFloor(nil) })
 	target := filepath.Join(protected, "chosen-export.md")
-	if _, blocked := tools.IsPathProtected(target); !blocked {
+	if !tools.CheckPath(target).Blocked() {
 		t.Fatal("fixture is not protected")
 	}
 	m, cmd := typeCommand(m, ":export "+target)

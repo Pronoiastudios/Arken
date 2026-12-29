@@ -173,7 +173,7 @@ func runCompact(m mainScreen) (mainScreen, tea.Cmd) {
 		op.Finish(err, "")
 		return nil
 	}
-	return m, tea.Batch(work, m.pump(), m.startAnimation())
+	return m, work
 }
 
 func runTokens(m mainScreen) (mainScreen, tea.Cmd) {
@@ -331,7 +331,7 @@ func (m mainScreen) applyEffort(effort string) (mainScreen, tea.Cmd) {
 	} else {
 		m.setTransient("(effort " + effort + ")")
 	}
-	return m, m.startAnimation()
+	return m, nil
 }
 
 func runOpen(m mainScreen) (mainScreen, tea.Cmd) {

@@ -357,3 +357,17 @@ func TestComposedEnterNeverConfirmsDialog(t *testing.T) {
 		t.Fatal("text selected file instead of filtering")
 	}
 }
+
+func TestReopenDrainsWaitingEvents(t *testing.T) {
+	app, _, id := routedMain(t)
+	app.applyNav(navMsg{to: screenResume, from: screenMain})
+	// A completion can already be waiting even though the service is idle.
+	op := app.svc.BeginMaintenance(id)
+	op.Finish(nil, "")
+	updated, _ := app.Update(navMsg{to: screenMain, sess: id})
+	app = updated.(Model)
+	defer app.main.stopReader()
+	if app.main.reader == nil {
+		t.Fatal("reopened screen left a buffered event waiting for the next prompt")
+	}
+}

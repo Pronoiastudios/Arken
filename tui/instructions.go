@@ -74,7 +74,7 @@ func (p *instructionPicker) short(path string) string {
 }
 
 func (p *instructionPicker) browse(dir, query string) tea.Cmd {
-	if _, blocked := tools.IsPathProtected(dir); blocked {
+	if tools.CheckPath(dir).Blocked() {
 		p.err = "protected folder"
 		return nil
 	}
@@ -146,7 +146,7 @@ func (p *instructionPicker) choose(path string, preview bool) tea.Cmd {
 	if path == "" {
 		return nil
 	}
-	if _, blocked := tools.IsPathProtected(path); blocked {
+	if tools.CheckPath(path).Blocked() {
 		p.err = "protected path"
 		return nil
 	}
@@ -366,11 +366,13 @@ func (p *instructionPicker) view(width, height int) string {
 	}
 	if p.find.scan != nil {
 		status = append(status, "searching…")
-	} else if n == 0 {
+	} else if n == 0 && !p.find.incomplete {
 		status = append(status, "no matches")
 	}
-	if p.find.incomplete {
-		status = append(status, "some folders unavailable")
+	if p.find.blocked {
+		status = append(status, "search unavailable")
+	} else if p.find.incomplete {
+		status = append(status, "search incomplete · some paths unavailable")
 	}
 	if p.err != "" {
 		rows = append(rows, amber.Render(ansi.Truncate(pickerPathText(p.err), w, "…")))

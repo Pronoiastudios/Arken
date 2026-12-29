@@ -223,7 +223,7 @@ func (m mainScreen) yoloConfirmKey(msg tea.KeyPressMsg) (mainScreen, tea.Cmd) {
 			m.setTransient("(yolo on)")
 		}
 		m.yoloAsk = false
-		return m, m.startAnimation()
+		return m, nil
 	case "esc", "q", "n":
 		m.setTransient("(yolo off)")
 		m.yoloAsk = false

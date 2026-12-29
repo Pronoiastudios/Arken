@@ -71,8 +71,8 @@ func runWrite(ctx context.Context, raw json.RawMessage) (string, error) {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return "", err
 	}
-	if root, blocked := protectedRoot(path); blocked {
-		return "", fmt.Errorf("write refuses to touch %s (protected path)", root)
+	if err := checkFileAccess("write", path); err != nil {
+		return "", err
 	}
 	mode := os.FileMode(0o644)
 	if info, err := os.Stat(path); err == nil {

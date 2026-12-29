@@ -657,7 +657,8 @@ func (s *Service) start(msg queuedMsg) {
 		defer s.work.Done()
 		defer msg.cancel()
 		var terminal *Event
-		s.A.SetEventHandler(func(ev Event) {
+		submission := queuedSubmission{images: msg.images}
+		submission.events = func(ev Event) {
 			ev.TurnID = msg.id
 			if ev.Kind == EventTurnDone {
 				copy := ev
@@ -665,8 +666,7 @@ func (s *Service) start(msg queuedMsg) {
 				return
 			}
 			s.emit(msg.sessID, ev)
-		})
-		submission := queuedSubmission{images: msg.images}
+		}
 		// The lease must cover both this check and the turn. Otherwise a
 		// second window could switch to a trusted model between the two.
 		submission.preflight = func(tr *session.Transcript, loadErr error) error {

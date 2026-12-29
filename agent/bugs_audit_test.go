@@ -149,7 +149,7 @@ func TestSessionLeaseExcludesOtherStoresUntilRelease(t *testing.T) {
 
 func TestCompactionOverrideCannotExceedModelBudget(t *testing.T) {
 	a, _ := repairAgent(t)
-	a.windows["test/model"] = 32000
+	seedContextWindow(a, "test/model", 32000)
 	for _, tc := range []struct{ override, want int64 }{{100000, 25600}, {10000, 10000}, {0, 25600}} {
 		a.cfg.CompactAtTokens = tc.override
 		if got := a.compactThreshold(context.Background(), "test/model"); got != tc.want {

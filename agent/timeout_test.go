@@ -53,7 +53,7 @@ func TestContextLookupCancellationKeepsUIReadableAndAllowsRetry(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("turn cancellation did not stop metadata")
 	}
-	if ag.windows["test/model"] != 0 {
+	if _, ok := ag.CachedModelInfo("test/model"); ok {
 		t.Fatal("cancellation cached a guessed context window")
 	}
 	if got := ag.contextWindow(context.Background()); got != 4321 {

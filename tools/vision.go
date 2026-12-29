@@ -61,8 +61,8 @@ func ReadImage(path string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if root, blocked := IsPathProtected(path); blocked {
-		return nil, fmt.Errorf("image is protected: %s (%s)", path, root)
+	if err := checkFileAccess("image", path); err != nil {
+		return nil, err
 	}
 	info, err := os.Stat(path)
 	if err != nil {

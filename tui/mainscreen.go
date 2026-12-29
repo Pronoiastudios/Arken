@@ -81,6 +81,7 @@ type mainScreen struct {
 	queuePicker      *queuePicker
 	footerHoverX     int // Screen column. Zero is in the left margin, outside the footer.
 
+	costByEntry          map[string]session.ResponseCost
 	lastTurnEntries      map[string]bool
 	lastTurnCost         session.CostAccounting
 	lastTurnUnsaved      bool
@@ -217,20 +218,6 @@ func (m *mainScreen) load() {
 		}
 	}
 	m.layoutDirty = true
-}
-
-func (m *mainScreen) refreshCost(tr *session.Transcript) {
-	accounting := session.TranscriptCost(tr)
-	m.cost, m.costMissing = accounting.Total, len(accounting.Missing)
-	if m.lastTurnEntries != nil {
-		var turn session.Transcript
-		for _, e := range tr.Entries {
-			if m.lastTurnEntries[e.ID] || (e.Type == session.EntryProviderUsage && m.lastTurnEntries[e.TargetID]) {
-				turn.Entries = append(turn.Entries, e)
-			}
-		}
-		m.lastTurnCost = session.TranscriptCost(&turn)
-	}
 }
 
 func (m mainScreen) defaultBlockOpen(kind itemKind) bool {

@@ -181,6 +181,14 @@ func (m mainScreen) View() string {
 	switch {
 	case m.perm != nil:
 		popup = m.renderPermDialog()
+		// Keep spend in its usual corner without displacing approval details.
+		if m.lastTurnEntries != nil && lipgloss.Height(popup)+2 <= m.height {
+			spend := m.spendText()
+			if lipgloss.Width(spend) <= m.width-4 {
+				dialog := lipgloss.Place(m.width, m.height-1, lipgloss.Center, lipgloss.Center, popup)
+				return dialog + "\n" + lipgloss.PlaceHorizontal(m.width-2, lipgloss.Right, spend)
+			}
+		}
 	case m.yoloAsk:
 		question, keys := "Enable YOLO for this session?", "enter enable YOLO · esc cancel"
 		if m.svc.SessionResearch(m.sessID) {

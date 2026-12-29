@@ -204,15 +204,17 @@ func TestAuditPermissionNavigationDoesNotCreateAnotherPump(t *testing.T) {
 	root, _, _ := routedMain(t)
 	m := root.main
 	m.streaming = true
-	m, wait := m.handleEvent(agent.Event{Kind: agent.EventPermission, Tool: "write", Reply: make(chan bool, 1)})
-	if wait == nil {
+	m, wait := m.Update(eventMsg{agent.Event{Kind: agent.EventPermission, Tool: "write", Reply: make(chan bool, 1)}})
+	defer m.stopReader()
+	reader := m.reader
+	if wait == nil || reader == nil {
 		t.Fatal("setup did not schedule existing event pump")
 	}
 	reply := m.perm.reply
 	for _, code := range []rune{tea.KeyDown, tea.KeyUp, tea.KeyDown, tea.KeyEnter} {
 		var another tea.Cmd
-		m, another = m.permKey(keyPress(code, 0))
-		if another != nil {
+		m, another = m.Update(keyPress(code, 0))
+		if another != nil || m.reader != reader {
 			t.Fatal("permission keys start an additional concurrent reader of the same event channel")
 		}
 	}

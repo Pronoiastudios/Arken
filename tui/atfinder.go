@@ -55,6 +55,14 @@ type atBatchMsg struct {
 	blocked          bool
 }
 
+func (b *atBatchMsg) skip(path string) bool {
+	check := tools.CheckPath(path)
+	if check.Err != nil {
+		b.incomplete = true
+	}
+	return check.Blocked()
+}
+
 // Visit folders breadth-first, so files beside the user appear before
 // descendants. Yield between batches even in a tree of empty directories.
 func (s *atScan) next() tea.Msg {
@@ -66,7 +74,7 @@ func (s *atScan) next() tea.Msg {
 			}
 			s.dir, s.dirs = s.dirs[0], s.dirs[1:]
 			path := filepath.Join(s.root, s.dir)
-			if _, blocked := tools.IsPathProtected(path); blocked {
+			if batch.skip(path) {
 				if s.dir == "" {
 					batch.incomplete, batch.blocked = true, true
 				}
@@ -95,7 +103,7 @@ func (s *atScan) next() tea.Msg {
 		if d.IsDir() {
 			if !tools.DefaultSkippedDir(d.Name()) {
 				if s.browse {
-					if _, blocked := tools.IsPathProtected(filepath.Join(s.root, rel)); blocked {
+					if batch.skip(filepath.Join(s.root, rel)) {
 						continue
 					}
 					batch.files = append(batch.files, filepath.ToSlash(rel)+"/")
@@ -107,7 +115,7 @@ func (s *atScan) next() tea.Msg {
 			continue
 		}
 		path := filepath.Join(s.root, rel)
-		if _, blocked := tools.IsPathProtected(path); blocked {
+		if batch.skip(path) {
 			continue
 		}
 		if d.Type()&os.ModeSymlink != 0 {
@@ -265,7 +273,7 @@ func (m mainScreen) renderAt() string {
 	} else if m.at.blocked {
 		status = append(status, "search unavailable · check folder and protected paths")
 	} else if m.at.incomplete {
-		status = append(status, "some folders could not be read")
+		status = append(status, "search incomplete · some paths unavailable")
 	}
 	if m.at.finder.tooLong {
 		rows = append(rows, amber.Render("File path won't fit in this draft"))

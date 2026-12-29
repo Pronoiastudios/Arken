@@ -48,9 +48,10 @@ type Agent struct {
 	researchDebt   bool
 	piped          bool // set before the CLI accepts input
 	windowMu       sync.Mutex
-	windows        map[string]int64
-	windowsFetched map[string]time.Time
-	windowRetry    map[string]time.Time
+	catalog        windowCacheFile
+	catalogFile    os.FileInfo
+	catalogSaveErr error
+	windowRetry    map[string]windowFallback
 	modelsCache    string
 	launchDir      string
 	events         func(Event)
@@ -95,9 +96,7 @@ func New(cfg *config.Config, store *session.Store, systemPrompt string, reg *too
 		launchDir:      launchDir,
 		pending:        map[string][]pendingImage{},
 		researchBySess: map[string]bool{},
-		windows:        map[string]int64{},
-		windowsFetched: map[string]time.Time{},
-		windowRetry:    map[string]time.Time{},
+		windowRetry:    map[string]windowFallback{},
 		sessionLocks:   map[string]*sessionLock{},
 	}
 }
@@ -154,8 +153,9 @@ func (a *Agent) SetModelsCachePath(path string) {
 	defer a.windowMu.Unlock()
 	a.modelsCache = path
 	clear(a.windowRetry)
-	clear(a.windows)
-	clear(a.windowsFetched)
+	a.catalog = windowCacheFile{}
+	a.catalogFile = nil
+	a.catalogSaveErr = nil
 }
 
 // Interrupt cancels the executing turn or manual compaction. The service
@@ -183,6 +183,7 @@ func (a *Agent) appendEntry(sessID string, parentID string, e *session.Entry) er
 	if err := a.store.AppendToBranch(sessID, *e); err != nil {
 		return err
 	}
+	a.emitResponseCost(*e)
 	return nil
 }
 
@@ -215,6 +216,7 @@ func (a *Agent) annotateSizeError(ctx context.Context, err error, tr *session.Tr
 // A queued submission owns its snapshots until the user entry is saved.
 // The service checks model trust under the same lease used by the turn.
 type queuedSubmission struct {
+	events    func(Event)
 	images    []string
 	preflight func(*session.Transcript, error) error
 	steer     func(string, string) (string, error)
@@ -228,6 +230,12 @@ func (a *Agent) RunTurn(ctx context.Context, sessID, userText string) error {
 func (a *Agent) runTurn(ctx context.Context, sessID, userText string, queued *queuedSubmission) (runErr error) {
 	a.operationMu.Lock()
 	defer a.operationMu.Unlock()
+	if queued != nil {
+		// Manual summaries also save responses. Only publish to the service
+		// while this submission owns the turn.
+		defer a.SetEventHandler(a.events)
+		a.SetEventHandler(queued.events)
+	}
 	if err := a.store.Unsaved(sessID); err != nil {
 		return err
 	}

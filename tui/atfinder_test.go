@@ -259,3 +259,17 @@ func TestFinderReportsUnavailableProtection(t *testing.T) {
 		t.Fatal("invalid protection appeared as an ordinary empty search")
 	}
 }
+
+func TestFinderShowsPartialSearchForUnresolvedEntry(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "kept"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("loop", filepath.Join(dir, "loop")); err != nil {
+		t.Fatal(err)
+	}
+	m := mainScreen{at: scanFolder(dir), width: 80, height: 30}
+	if len(m.at.files) != 1 || m.at.files[0] != "kept" || !strings.Contains(m.renderAt(), "incomplete") {
+		t.Fatalf("unresolved entry should leave visible matches and a warning: %s", m.renderAt())
+	}
+}

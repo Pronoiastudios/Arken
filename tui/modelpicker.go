@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -121,7 +122,9 @@ func (p *modelPicker) applyCatalog(msg catalogMsg) {
 	p.recent = msg.recent
 	p.mergeCatalog(msg.models)
 	if msg.err != nil {
-		if len(msg.models) > 0 {
+		if errors.Is(msg.err, agent.ErrCatalogSave) {
+			p.catalogErr = "Models loaded · could not save cache"
+		} else if len(msg.models) > 0 {
 			p.catalogErr = "OpenRouter unavailable · showing cached models"
 		} else {
 			p.catalogErr = "OpenRouter unavailable · showing configured models"

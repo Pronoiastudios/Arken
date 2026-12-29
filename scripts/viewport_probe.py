@@ -33,6 +33,7 @@ branch_mode = "--branch-picker" in sys.argv
 recovery_mode = "--recovery" in sys.argv
 footer_mode = "--footer" in sys.argv
 release_footer = threading.Event()
+release_job_reply = threading.Event()
 scroll_queue_mode = "--scroll-queue" in sys.argv
 release_scroll_queue = {n: threading.Event() for n in (1, 2)}
 preferences_mode = "--preferences" in sys.argv
@@ -115,7 +116,11 @@ class Provider(http.server.BaseHTTPRequestHandler):
                         self.delta({"tool_calls": [{"index": 0, "id": "footer-job", "type": "function", "function": {"name": "bash", "arguments": json.dumps({"command": command, "background": True, "timeout_seconds": 90})}}]}, "tool_calls")
                         cost = 0.02
                     else:
-                        self.delta({"content": "BACKGROUND_STARTED"}, "stop")
+                        self.delta({"content": "BACKGROUND_STARTED"})
+                        while not release_job_reply.wait(0.05):
+                            if finished.is_set():
+                                return
+                        self.delta({}, "stop")
                         cost = 0.03
                 elif last_user == "start review jobs":
                     if messages[-1]["role"] != "tool":
@@ -433,8 +438,13 @@ def check_footer():
     send(b"\t")  # Allow tools in this isolated fixture.
     send(b"start background job\r")
     await_text("Allow once")
+    assert "$0.02 · $0.02" in screen.display[-1], view()
+    report("turn and session spend update while the first tool awaits approval")
     send(b"\x1b[B\r")
     await_text("BACKGROUND_STARTED")
+    assert "$0.02 · $0.02" in screen.display[-1], view()
+    (root / "live-spend.txt").write_text(view())
+    release_job_reply.set()
     await_text("$0.05 · $0.05")
     await_text("&1")
     footer = screen.display[-1]

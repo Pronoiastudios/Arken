@@ -149,7 +149,7 @@ func (n newflow) updateModelKey(msg tea.KeyPressMsg) (newflow, tea.Cmd) {
 func (n newflow) finish(msg tea.KeyPressMsg) (newflow, tea.Cmd) {
 	switch n.scr {
 	case newfold:
-		if _, blocked := tools.IsPathProtected(n.fb.current); blocked {
+		if tools.CheckPath(n.fb.current).Blocked() {
 			n.fb.err = "protected folder — can't select"
 			return n, nil
 		}
@@ -318,7 +318,7 @@ func newFolderBrowser(startDir string) folderBrowser {
 		start = filepath.Clean(cwd)
 	}
 	if cleaned := filepath.Clean(startDir); startDir != "" && cleaned != "." {
-		if _, blocked := tools.IsPathProtected(cleaned); !blocked {
+		if !tools.CheckPath(cleaned).Blocked() {
 			if st, err := os.Stat(cleaned); err == nil && st.IsDir() {
 				start = cleaned
 			}
@@ -332,7 +332,7 @@ func newFolderBrowser(startDir string) folderBrowser {
 func (b *folderBrowser) refresh() {
 	b.folders = nil
 	b.err = ""
-	if _, blocked := tools.IsPathProtected(b.current); blocked {
+	if tools.CheckPath(b.current).Blocked() {
 		b.err = "protected folder — can't open"
 		return
 	}
@@ -345,7 +345,7 @@ func (b *folderBrowser) refresh() {
 		if entry.Type()&os.ModeSymlink != 0 || !entry.IsDir() {
 			continue
 		}
-		if _, blocked := tools.IsPathProtected(filepath.Join(b.current, entry.Name())); blocked {
+		if tools.CheckPath(filepath.Join(b.current, entry.Name())).Blocked() {
 			continue
 		}
 		b.folders = append(b.folders, entry.Name())

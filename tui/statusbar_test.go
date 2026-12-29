@@ -360,6 +360,15 @@ func TestLastTurnCostLifecycleAndRecovery(t *testing.T) {
 	steering.TurnID = "first"
 	appendEntry(steering)
 	appendEntry(session.Entry{ID: "first-response", Type: session.EntryProviderUsage, TurnID: "first", RawResponse: []byte(`{"generation_id":"first"}`)})
+	// A refresh can see the saved summary before its event reaches the UI.
+	m.load()
+	summary := agent.Event{Kind: agent.EventResponseCost, TurnID: "first", Cost: &session.ResponseCost{EntryID: "summary", Amount: 0.02, Known: true}}
+	m, _ = m.handleEvent(summary)
+	m, _ = m.handleEvent(summary)
+	m, _ = m.handleEvent(agent.Event{Kind: agent.EventResponseCost, TurnID: "first", Cost: &session.ResponseCost{EntryID: "first-response", GenerationID: "first"}})
+	if got := stripANSI(m.spendText()); got != "$0.02 (incomplete) · $0.02" {
+		t.Fatalf("live charges after history refresh: %q", got)
+	}
 	// The service can already have persisted the queued turn before the UI
 	// consumes the previous completion event.
 	appendEntry(user("second"))
@@ -386,6 +395,11 @@ func TestLastTurnCostLifecycleAndRecovery(t *testing.T) {
 	m, _ = m.handleEvent(agent.Event{Kind: agent.EventTurnStarted, TurnID: "second"})
 	if got := stripANSI(m.spendText()); got != "$0.65" {
 		t.Fatalf("next turn retained result: %q", got)
+	}
+	m, _ = m.handleEvent(agent.Event{Kind: agent.EventResponseCost, TurnID: "second", Cost: &session.ResponseCost{EntryID: "second-response", Amount: 0.10, Known: true}})
+	m, _ = m.handleEvent(summary)
+	if got := stripANSI(m.spendText()); got != "$0.10 · $0.65" {
+		t.Fatalf("queued turn double-counted or mixed with previous response: %q", got)
 	}
 	m, _ = m.handleEvent(agent.Event{Kind: agent.EventTurnDone, TurnID: "second"})
 	if got := stripANSI(m.spendText()); got != "$0.10 · $0.65" {

@@ -114,21 +114,14 @@ func TestEditAmbiguityLongLineClipped(t *testing.T) {
 		t.Fatal("expected ambiguity error")
 	}
 	msg := err.Error()
-	if !strings.Contains(msg, "[...line truncated]") {
-		t.Fatalf("long preview must be clipped: %q", msg)
+	// The 500-byte boundary falls inside the 167th three-byte character.
+	want := p + ":1: " + strings.Repeat("日", 166) + " [...line truncated]"
+	if !strings.Contains(msg, want) {
+		t.Fatalf("edit split or lost the last complete character: %q", msg)
 	}
-	for _, line := range strings.Split(msg, "\n") {
-		if strings.Contains(line, p+":") && !strings.Contains(line, "matches found") && !strings.Contains(line, "first ") {
-			preview := line[strings.Index(line, ": ")+2:]
-			if !strings.Contains(preview, "[...line truncated]") {
-				continue
-			}
-			// Clipped preview without the marker must stay within budget and valid UTF-8.
-			raw := strings.TrimSuffix(preview, " [...line truncated]")
-			if len(raw) > grepMaxLineLen {
-				t.Fatalf("clipped preview exceeds budget: %d", len(raw))
-			}
-		}
+	out, err := call(t, runGrep, map[string]any{"path": p, "pattern": "needle"})
+	if err != nil || !strings.Contains(out, want) {
+		t.Fatalf("grep preview differs from edit: %q %v", out, err)
 	}
 }
 

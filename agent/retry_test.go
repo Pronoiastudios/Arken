@@ -40,7 +40,7 @@ func TestProviderRetriesTwiceWithStableRequest(t *testing.T) {
 	}))
 	defer srv.Close()
 	a, st, out := testAgent(t, srv)
-	a.windows["test/model"] = 100000
+	seedContextWindow(a, "test/model", 100000)
 	meta, _ := st.Create(t.TempDir(), "retry", "test/model")
 	if err := a.RunTurn(context.Background(), meta.ID, "one prompt"); err != nil {
 		t.Fatal(err)
@@ -96,7 +96,7 @@ func TestEarlyRetryWithoutUsagePreservesCacheEvidence(t *testing.T) {
 	}))
 	defer srv.Close()
 	a, st, _ := testAgent(t, srv)
-	a.windows["test/model"] = 100000
+	seedContextWindow(a, "test/model", 100000)
 	var usage TurnUsage
 	a.SetEventHandler(func(ev Event) {
 		if ev.Kind == EventTurnDone {
@@ -128,7 +128,7 @@ func TestCredentialServiceRetryPreservesUnknownCost(t *testing.T) {
 	defer srv.Close()
 	a, st, _ := testAgent(t, srv)
 	a.sys.credentialService = true
-	a.windows["test/model"] = 100000
+	seedContextWindow(a, "test/model", 100000)
 	meta, err := st.Create(t.TempDir(), "retry through credential service", "test/model")
 	if err != nil {
 		t.Fatal(err)
@@ -166,7 +166,7 @@ func TestProviderContinuationPreservesPartialAndDoesNotReplayTools(t *testing.T)
 	}))
 	defer srv.Close()
 	a, st, _ := testAgent(t, srv)
-	a.windows["test/model"] = 100000
+	seedContextWindow(a, "test/model", 100000)
 	a.reg = tools.NewRegistry()
 	executions := 0
 	if err := a.reg.Register(tools.Tool{Name: "write", Run: func(context.Context, json.RawMessage) (string, error) { executions++; return "COMPLETED_ONCE", nil }}); err != nil {
@@ -209,7 +209,7 @@ func TestProviderBackoffCancellationStopsWithoutReconnect(t *testing.T) {
 	}))
 	defer srv.Close()
 	a, st, _ := testAgent(t, srv)
-	a.windows["test/model"] = 100000
+	seedContextWindow(a, "test/model", 100000)
 	meta, _ := st.Create(t.TempDir(), "cancel retry")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -394,7 +394,7 @@ func TestRateLimitRetriesRenewAfterToolBatch(t *testing.T) {
 	defer srv.Close()
 
 	a, st, out := testAgent(t, srv)
-	a.windows["test/model"] = 100000
+	seedContextWindow(a, "test/model", 100000)
 	a.reg = tools.NewRegistry()
 	reads := 0
 	if err := a.reg.Register(tools.Tool{Name: "read", Run: func(context.Context, json.RawMessage) (string, error) {
@@ -486,7 +486,7 @@ func TestProviderStatusTracksRecovery(t *testing.T) {
 			}))
 			defer srv.Close()
 			a, st, _ := testAgent(t, srv)
-			a.windows["test/model"] = 100000
+			seedContextWindow(a, "test/model", 100000)
 			a.reg = tools.NewRegistry()
 			_ = a.reg.Register(tools.Tool{Name: "read", Run: func(context.Context, json.RawMessage) (string, error) { return "read result", nil }})
 			var phases []RetryPhase

@@ -40,9 +40,6 @@ func runQueue(m mainScreen) (mainScreen, tea.Cmd) {
 	m.footerHoverX = 0
 	m.queuePicker = &queuePicker{}
 	m.refreshQueue()
-	if m.queue > 0 || m.streaming || m.svc.IsBusy(m.sessID) {
-		return m, m.pump()
-	}
 	return m, nil
 }
 
@@ -65,7 +62,7 @@ func (m mainScreen) queuePickerKey(msg tea.KeyPressMsg) (mainScreen, tea.Cmd) {
 			}
 			p.editing, p.err = "", ""
 			m.refreshQueue()
-			return m, m.pump()
+			return m, nil
 		default:
 			return m.updateQueueEditor(msg)
 		}

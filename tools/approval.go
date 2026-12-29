@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
-	"unicode/utf8"
 )
 
 // DescribeCall supplies the same approval details to CLI and TUI.
@@ -89,23 +88,6 @@ func countLines(s string) int {
 		return 0
 	}
 	return strings.Count(strings.TrimSuffix(s, "\n"), "\n") + 1
-}
-
-// BytePrefix caps UTF-8 text without including an incomplete final rune.
-// The input itself may end mid-rune when a streaming buffer filled up.
-func BytePrefix(s string, limit int) string {
-	s = s[:min(limit, len(s))]
-	if len(s) == 0 {
-		return s
-	}
-	i := len(s) - 1
-	for i > 0 && !utf8.RuneStart(s[i]) && len(s)-i < utf8.UTFMax {
-		i--
-	}
-	if !utf8.FullRuneInString(s[i:]) {
-		return s[:i]
-	}
-	return s
 }
 
 // PermissionLines counts physical lines once. A clipped first line is

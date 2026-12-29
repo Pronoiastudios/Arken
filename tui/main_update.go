@@ -58,7 +58,8 @@ func (m mainScreen) Update(msg tea.Msg) (mainScreen, tea.Cmd) {
 	renderCmd := next.startLayout()
 	noticeCmd := next.scheduleNoticeExpiry()
 	costCmd := next.scheduleCostRefresh()
-	return next, tea.Batch(cmd, renderCmd, noticeCmd, costCmd)
+	activity := next.watchActivity()
+	return next, tea.Batch(cmd, activity, renderCmd, noticeCmd, costCmd)
 }
 
 func (m mainScreen) update(msg tea.Msg) (mainScreen, tea.Cmd) {
@@ -348,10 +349,7 @@ func (m mainScreen) update(msg tea.Msg) (mainScreen, tea.Cmd) {
 		}
 		m.batching = false
 		m.renders()
-		if m.streaming || m.queue > 0 || m.maintenance != nil || m.svc.NeedsEventPump(m.sessID) {
-			commands = append(commands, m.pump())
-		}
-		return m, tea.Batch(append(commands, m.startAnimation())...)
+		return m, tea.Batch(commands...)
 	case animationTickMsg:
 		if !m.animationActive() {
 			m.animation = animationTickMsg{}

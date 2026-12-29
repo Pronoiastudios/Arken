@@ -51,7 +51,7 @@ func TestLastMeasuredTokensActivePathScenario(t *testing.T) {
 	var reqs []chatRequest
 	srv := scriptedServer(t, []string{sse, sse}, &reqs)
 	ag, st, _ := testAgent(t, srv)
-	ag.windows["test/model"] = 1000000
+	seedContextWindow(ag, "test/model", 1000000)
 
 	meta, _ := st.Create("", "measure")
 	if err := ag.RunTurn(context.Background(), meta.ID, "first"); err != nil {

@@ -36,12 +36,11 @@ func TestBackendAuditContextWindowRecoversAndExpires(t *testing.T) {
 	if got := ag.contextWindow(context.Background()); got != fallbackContextWindow {
 		t.Fatal("retried the unavailable catalog within backoff")
 	}
-	ag.windowRetry["test/model"] = time.Now().Add(-time.Second)
+	ag.windowRetry["test/model"] = windowFallback{fallbackContextWindow, time.Now().Add(-time.Second)}
 	if got := ag.contextWindow(context.Background()); got != 1000000 {
 		t.Fatalf("temporary failure permanently shrank context to %d", got)
 	}
-	ag.windows["test/model"] = 100
-	ag.windowsFetched["test/model"] = time.Now().Add(-2 * modelsCacheTTL)
+	ag.catalog.Models["test/model"] = windowCache{ContextLength: 100, FetchedAt: time.Now().Add(-2 * modelsCacheTTL)}
 	if got := ag.contextWindow(context.Background()); got != 1000000 {
 		t.Fatalf("expired in-memory window remained %d", got)
 	}
@@ -103,7 +102,7 @@ func TestResponseLimitSavesAcceptedTextAndAllowsNextTurn(t *testing.T) {
 			streamed.WriteString(ev.Text)
 		}
 	})
-	a.windows["test/model"] = 2000000
+	seedContextWindow(a, "test/model", 2000000)
 	meta, err := st.Create(t.TempDir(), "output limit")
 	if err != nil {
 		t.Fatal(err)
