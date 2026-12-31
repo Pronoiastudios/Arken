@@ -289,7 +289,8 @@ func TestBackendAuditCatalogCacheDoesNotFollowTemporarySymlink(t *testing.T) {
 	if err := os.Symlink(victim, path+".tmp"); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeModelCatalog(path, []ModelInfo{{ID: "test/model", ContextLength: 100000}}); err != nil {
+	cache := newCatalog([]ModelInfo{{ID: "test/model", ContextLength: 100000}})
+	if err := writeWindowCacheFile(path, &cache); err != nil {
 		t.Fatal(err)
 	}
 	if b, err := os.ReadFile(victim); err != nil || string(b) != "keep" {
@@ -303,7 +304,8 @@ func TestBackendAuditNullEffortsRemainSelectableAfterCacheRoundTrip(t *testing.T
 		t.Fatal(err)
 	}
 	path := filepath.Join(t.TempDir(), "models.json")
-	if err := writeModelCatalog(path, []ModelInfo{{ID: "test/model", SupportedParameters: []string{"reasoning"}, Reasoning: &reasoning}}); err != nil {
+	cache := newCatalog([]ModelInfo{{ID: "test/model", SupportedParameters: []string{"reasoning"}, Reasoning: &reasoning}})
+	if err := writeWindowCacheFile(path, &cache); err != nil {
 		t.Fatal(err)
 	}
 	info := readWindowCacheFile(path).Models["test/model"].publicInfo()

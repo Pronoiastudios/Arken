@@ -138,6 +138,8 @@ type Transcript struct {
 	Entries []Entry
 	LeafID  string
 	HasLeaf bool
+	// BranchID changes on explicit navigation, not ordinary append-and-select batches.
+	BranchID string
 }
 
 var knownTypes = map[EntryType]bool{
@@ -147,11 +149,26 @@ var knownTypes = map[EntryType]bool{
 	EntryLeaf: true,
 }
 
+func parseHeader(line []byte, id string) (SessionHeader, error) {
+	var h SessionHeader
+	if err := json.Unmarshal(line, &h); err != nil {
+		return h, err
+	}
+	if h.Type != "session" || h.ID == "" {
+		return h, errors.New("invalid session header")
+	}
+	if id != "" && h.ID != id {
+		return h, errors.New("header id does not match filename")
+	}
+	return h, nil
+}
+
 func Parse(data []byte) (*Transcript, error) {
 	t := &Transcript{}
 	sc := bufio.NewScanner(bytes.NewReader(data))
 	sc.Buffer(make([]byte, 1024*1024), maxRecordBytes)
 	lineNo := 0
+	var precedingID string
 	for sc.Scan() {
 		lineNo++
 		b := bytes.TrimSpace(sc.Bytes())
@@ -159,12 +176,9 @@ func Parse(data []byte) (*Transcript, error) {
 			continue
 		}
 		if t.Header.ID == "" {
-			var h SessionHeader
-			if err := json.Unmarshal(b, &h); err != nil {
+			h, err := parseHeader(b, "")
+			if err != nil {
 				return nil, fmt.Errorf("line %d: %w", lineNo, err)
-			}
-			if h.Type != "session" {
-				return nil, fmt.Errorf("line %d: first entry is %q, want \"session\"", lineNo, h.Type)
 			}
 			t.Header = h
 			continue
@@ -173,13 +187,21 @@ func Parse(data []byte) (*Transcript, error) {
 		if err := json.Unmarshal(b, &e); err != nil {
 			return nil, fmt.Errorf("line %d: %w", lineNo, err)
 		}
-		if !knownTypes[e.Type] {
-			return nil, fmt.Errorf("line %d: unknown entry type %q", lineNo, e.Type)
+		if err := ValidateEntry(&e); err != nil {
+			return nil, fmt.Errorf("line %d: %w", lineNo, err)
 		}
 		if e.Type == EntryLeaf {
+			if precedingID == "" || precedingID != e.TargetID {
+				t.BranchID = e.ID
+			}
+			precedingID = ""
 			t.LeafID = e.TargetID
 			t.HasLeaf = true
 			continue
+		}
+		precedingID = e.ID
+		if e.Type == EntryBranchSummary {
+			t.BranchID = e.ID
 		}
 		t.Entries = append(t.Entries, e)
 	}
@@ -310,6 +332,9 @@ func ContextEntries(tr *Transcript) ([]Entry, error) {
 }
 
 func ValidateEntry(e *Entry) error {
+	if !knownTypes[e.Type] {
+		return fmt.Errorf("unknown entry type %q", e.Type)
+	}
 	switch e.Type {
 	case EntryMessage:
 		if e.Message == nil {
@@ -511,15 +536,6 @@ func (s *Store) appendEntries(sessionID string, entries []Entry) (err error) {
 	if err != nil {
 		return err
 	}
-	defer func() {
-		if err != nil {
-			err = fmt.Errorf("%w: %w", ErrUnsaved, err)
-			if s.unsaved == nil {
-				s.unsaved = map[string]error{}
-			}
-			s.unsaved[sessionID] = err
-		}
-	}()
 	lock, err := s.lockDirectory(syscall.LOCK_SH)
 	if err != nil {
 		return err
@@ -546,6 +562,16 @@ func (s *Store) appendEntries(sessionID string, entries []Entry) (err error) {
 	if last[0] != '\n' {
 		data = append([]byte{'\n'}, data...)
 	}
+	// Only a write, flush or close failure can leave this batch in doubt.
+	defer func() {
+		if err != nil {
+			err = fmt.Errorf("%w: %w", ErrUnsaved, err)
+			if s.unsaved == nil {
+				s.unsaved = map[string]error{}
+			}
+			s.unsaved[sessionID] = err
+		}
+	}()
 	if _, err := f.Write(data); err != nil {
 		return fmt.Errorf("could not append entry: %w", err)
 	}
@@ -579,6 +605,9 @@ func (s *Store) Load(id string) (*Transcript, error) {
 	if err != nil {
 		return nil, fmt.Errorf("session %s is corrupt: %w", id, err)
 	}
+	if tr.Header.ID != id {
+		return nil, fmt.Errorf("session %q is corrupt: header id does not match filename", id)
+	}
 	return tr, nil
 }
 
@@ -594,25 +623,29 @@ func (s *Store) List() ([]SessionMeta, error) {
 	for _, p := range matches {
 		f, err := os.Open(p)
 		if err != nil {
-			problems = append(problems, fmt.Errorf("could not list session %s: %w", filepath.Base(p), err))
+			problems = append(problems, fmt.Errorf("could not list session %q: %w", filepath.Base(p), err))
 			continue
 		}
 		var h SessionHeader
 		sc := bufio.NewScanner(f)
 		sc.Buffer(make([]byte, 4096), maxRecordBytes)
-		if sc.Scan() {
-			err = json.Unmarshal(sc.Bytes(), &h)
-		} else if sc.Err() != nil {
+		id := strings.TrimSuffix(filepath.Base(p), ".jsonl")
+		err = errors.New("missing session header")
+		for sc.Scan() {
+			if len(bytes.TrimSpace(sc.Bytes())) == 0 {
+				continue
+			}
+			if _, err = s.file(id); err == nil {
+				h, err = parseHeader(sc.Bytes(), id)
+			}
+			break
+		}
+		if sc.Err() != nil {
 			err = sc.Err()
-		} else {
-			err = errors.New("missing session header")
 		}
 		f.Close()
-		if err == nil && (h.ID == "" || h.Type != "session") {
-			err = errors.New("invalid session header")
-		}
 		if err != nil {
-			problems = append(problems, fmt.Errorf("could not list session %s: %w", filepath.Base(p), err))
+			problems = append(problems, fmt.Errorf("could not list session %q: %w", filepath.Base(p), err))
 			continue
 		}
 		out = append(out, SessionMeta{ID: h.ID, Title: h.Title, Timestamp: h.Timestamp, CWD: h.CWD, Model: h.Model})
@@ -637,7 +670,7 @@ func (s *Store) Latest() (*SessionMeta, error) {
 	for i, meta := range list {
 		tr, loadErr := s.Load(meta.ID)
 		if loadErr == nil {
-			_, loadErr = tr.PathToLeaf()
+			_, loadErr = ContextEntries(tr)
 		}
 		if loadErr == nil {
 			return &list[i], err
@@ -703,15 +736,12 @@ func (s *Store) rewriteHeader(id string, mutate func(*SessionHeader)) error {
 		return fmt.Errorf("could not read session %s: %w", id, err)
 	}
 	line, rest, _ := bytes.Cut(data, []byte{'\n'})
-	if len(line) == 0 {
-		return fmt.Errorf("session %s is corrupt: no header", id)
+	for len(bytes.TrimSpace(line)) == 0 && len(rest) > 0 {
+		line, rest, _ = bytes.Cut(rest, []byte{'\n'})
 	}
-	var h SessionHeader
-	if err := json.Unmarshal(line, &h); err != nil {
+	h, err := parseHeader(line, id)
+	if err != nil {
 		return fmt.Errorf("session %s is corrupt: %w", id, err)
-	}
-	if h.Type != "session" || h.ID != id {
-		return fmt.Errorf("session %s is corrupt: invalid header", id)
 	}
 	mutate(&h)
 	headerLine, err := json.Marshal(h)

@@ -20,6 +20,7 @@ import (
 )
 
 type chatMessage struct {
+	imageTokens      int64 // local estimate only, never serialized
 	Role             string
 	Content          string
 	Images           []string
@@ -205,6 +206,8 @@ type providerError struct {
 	} `json:"metadata"`
 }
 
+type genericBadRequest struct{ error }
+
 type contextLimitError struct{ message string }
 
 func (e *contextLimitError) Error() string { return e.message }
@@ -252,6 +255,9 @@ func (e providerError) asError(prefix string, status int, headers http.Header) e
 	// still prevent that fallback.
 	if e.Metadata.ErrorType == "" && (status == 0 || status == http.StatusBadRequest) && (code == "" || code == "400") {
 		lower := strings.ToLower(e.Message)
+		if status == http.StatusBadRequest && (strings.TrimSpace(lower) == "provider returned error" || strings.TrimSpace(lower) == "") {
+			return &genericBadRequest{errors.New(message)}
+		}
 		for _, marker := range []string{"maximum context length", "context length exceeded", "context_length_exceeded", "exceeds the context window", "exceeds model context", "prompt is too long", "input tokens exceed"} {
 			if strings.Contains(lower, marker) {
 				return &contextLimitError{message}

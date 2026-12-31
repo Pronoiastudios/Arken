@@ -1024,7 +1024,9 @@ func (s *TerminalRenderer) clearBottom(newbuf *RenderBuffer, total int) (top int
 
 			var col int
 			ok := true
-			for col = 0; ok && col < last; col++ {
+			// On expansion, a right-aligned footer can lie entirely
+			// beyond the old width. Check every new column before clearing.
+			for col = 0; ok && col < newbuf.Width(); col++ {
 				ok = cellEqual(newLine.At(col), blank)
 			}
 			if !ok {

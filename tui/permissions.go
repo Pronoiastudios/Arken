@@ -131,13 +131,14 @@ func (m mainScreen) permissionRows() ([]string, int) {
 	// The diff is the only popup showing code: give it more room than the
 	// pickers (which cap at 72) but bound line length so wide terminals do
 	// not produce unreadable 190-char rows.
-	width := max(1, m.width-6)
+	// Leave room for the command indent, frame, padding and outer margins.
+	width := max(1, m.width-8)
 	if m.width == 0 {
 		width = 80
 	}
 	width = min(width, 88)
-	// Chrome grew by two rows (two-line popup header + ↑/↓ more
-	// indicators); shrink the page so the dialog still fits.
+	// At most 12 rows of controls, gaps and indicators, two frame rows,
+	// the spend line and one spare row.
 	page := max(1, m.height-16)
 	change, ok := permChangeForDialog(m.perm.tool, m.perm.args, m.perm.text)
 	if ok {

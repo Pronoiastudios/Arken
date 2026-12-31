@@ -72,7 +72,6 @@ func TestFooterKeepsSlugIdentityForOrdinaryModels(t *testing.T) {
 func TestModelSwitchNoticeNamesTheFreeRouter(t *testing.T) {
 	m := routerFixture(t)
 	mp := newModelPicker(testConfig(), m.svc.A, "openrouter/free")
-	mp.loading = false
 	mp.lists = []modelDef{
 		{name: "openrouter/free", title: "Free Models Router", tag: "default"},
 		{name: "vendor/beta", title: "Beta"},

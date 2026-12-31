@@ -180,10 +180,7 @@ func TestCostRecoverySurvivesCancelQueuePermissionAndStorageFailure(t *testing.T
 		t.Fatal("storage fixture was not looked up")
 	}
 	path := filepath.Join(st.Dir, meta.ID+".jsonl")
-	if err := os.Rename(path, path+".saved"); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Rename(path+".saved", path) })
+	t.Cleanup(failSessionWrite(t, path))
 	close(releaseStorage)
 	waitCostCondition(t, func() bool { _, _, err := s.CostRecoveryStatus(meta.ID); return errors.Is(err, ErrUnsaved) })
 	if op.Context.Err() == nil {

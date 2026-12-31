@@ -2,9 +2,11 @@ package agent
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -16,6 +18,8 @@ import (
 )
 
 var ErrCatalogSave = errors.New("model list loaded but cache could not be saved")
+
+const maxCatalogBytes = 16 << 20
 
 const fallbackContextWindow = 32768
 
@@ -55,6 +59,7 @@ type windowCache struct {
 }
 
 type windowCacheFile struct {
+	Source           string                 `json:"source"`
 	Models           map[string]windowCache `json:"models"`
 	CatalogFetchedAt time.Time              `json:"catalogFetchedAt,omitempty"`
 	ReasoningVersion int                    `json:"reasoningVersion,omitempty"`
@@ -272,7 +277,7 @@ func (a *Agent) catalogLocked() windowCacheFile {
 	if old := a.catalogFile; old != nil && os.SameFile(info, old) && info.Size() == old.Size() && info.ModTime().Equal(old.ModTime()) {
 		return a.catalog
 	}
-	if disk := readWindowCacheFile(a.modelsCache); disk != nil {
+	if disk := readWindowCacheFile(a.modelsCache); disk != nil && disk.Source == a.catalogSource() {
 		if a.catalogSaveErr != nil && !disk.CatalogFetchedAt.After(a.catalog.CatalogFetchedAt) {
 			return a.catalog
 		}
@@ -290,6 +295,13 @@ func (c windowCacheFile) freshWindow(id string) bool {
 	return m.ContextLength > 0 && c.ReasoningVersion == reasoningCacheVersion &&
 		!c.CatalogFetchedAt.IsZero() && !m.FetchedAt.After(c.CatalogFetchedAt) &&
 		time.Since(m.FetchedAt) < modelsCacheTTL
+}
+
+func (a *Agent) cachedWindow(id string) (int64, bool) {
+	a.windowMu.Lock()
+	defer a.windowMu.Unlock()
+	cache := a.catalogLocked()
+	return cache.Models[id].ContextLength, cache.freshWindow(id)
 }
 
 func (a *Agent) contextWindow(ctx context.Context, model ...string) int64 {
@@ -369,7 +381,14 @@ func fetchModelCatalog(ctx context.Context, source *http.Client, baseURL, apiKey
 			Reasoning *ReasoningInfo `json:"reasoning"`
 		} `json:"data"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxCatalogBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("reading models: %w", err)
+	}
+	if len(body) > maxCatalogBytes {
+		return nil, errors.New("models payload exceeds 16 MiB")
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
 		return nil, fmt.Errorf("models payload unreadable: %w", err)
 	}
 	models := make([]ModelInfo, 0, len(payload.Data))
@@ -395,6 +414,16 @@ func fetchModelCatalog(ctx context.Context, source *http.Client, baseURL, apiKey
 	return models, nil
 }
 
+// A cache without a known source cannot establish capabilities. Avoid
+// writing URLs (which can include private configuration) into the cache.
+func (a *Agent) catalogSource() string {
+	base := strings.TrimRight(a.sys.baseURL, "/")
+	if base == "" {
+		return ""
+	}
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(base+"\x00"+a.cfg.CredentialSocket)))
+}
+
 func newCatalog(models []ModelInfo) windowCacheFile {
 	fetchedAt := time.Now().UTC()
 	caches := make(map[string]windowCache, len(models))
@@ -411,11 +440,6 @@ func newCatalog(models []ModelInfo) windowCacheFile {
 	return windowCacheFile{
 		Models: caches, CatalogFetchedAt: fetchedAt, ReasoningVersion: reasoningCacheVersion,
 	}
-}
-
-func writeModelCatalog(path string, models []ModelInfo) error {
-	cache := newCatalog(models)
-	return writeWindowCacheFile(path, &cache)
 }
 
 func writeWindowCacheFile(path string, cache *windowCacheFile) error {
@@ -470,12 +494,6 @@ func readWindowCacheFile(path string) *windowCacheFile {
 	if json.Unmarshal(b, &current) == nil && len(current.Models) > 0 {
 		return &current
 	}
-	// Migrate the original one-model cache in place on the next successful
-	// metadata fetch instead of throwing away a still-useful offline fallback.
-	var legacy windowCache
-	if json.Unmarshal(b, &legacy) == nil && legacy.Model != "" {
-		return &windowCacheFile{Models: map[string]windowCache{legacy.Model: legacy}}
-	}
 	return nil
 }
 
@@ -502,6 +520,7 @@ func (a *Agent) refreshCatalog(ctx context.Context) ([]ModelInfo, error) {
 	defer a.windowMu.Unlock()
 	if err == nil {
 		a.catalog = newCatalog(models)
+		a.catalog.Source = a.catalogSource()
 		a.catalogSaveErr = nil
 		for _, model := range models {
 			if model.ContextLength > 0 {

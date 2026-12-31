@@ -172,6 +172,10 @@ func TestAuditSearchQueryCaseAndFallbackCache(t *testing.T) {
 			io.WriteString(w, `{"results":[]}`)
 			return
 		}
+		if r.URL.Query().Get("q") == "filtered" {
+			io.WriteString(w, `{"answers":[{"answer":"card only"}]}`)
+			return
+		}
 		fmt.Fprintf(w, `{"results":[{"title":%q,"url":"https://example.org/"}]}`, r.URL.Query().Get("q"))
 	}))
 	defer srv.Close()
@@ -185,8 +189,8 @@ func TestAuditSearchQueryCaseAndFallbackCache(t *testing.T) {
 	}
 	args := map[string]any{"query": "filtered", "time_range": "month"}
 	first, err := searchCall(t, tool, args)
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || !strings.Contains(first, "card only") {
+		t.Fatalf("missing answer: %q %v", first, err)
 	}
 	before := hits
 	second, err := searchCall(t, tool, args)

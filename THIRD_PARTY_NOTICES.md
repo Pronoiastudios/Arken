@@ -18,7 +18,7 @@ replacement in `go.mod` selects this local copy.
 `third_party/ultraviolet/` contains the root package runtime sources from
 `github.com/charmbracelet/ultraviolet v0.0.0-20260205113103-524a6607adb8`.
 The [MIT licence](third_party/ultraviolet/LICENSE) and
-[local input decoding changes](third_party/ultraviolet/PATCHES.md) accompany
+[local input and rendering changes](third_party/ultraviolet/PATCHES.md) accompany
 the copy selected by `go.mod`.
 
 ## PDF reader
@@ -83,6 +83,7 @@ Update this inventory when dependencies or the local replacement change.
 | `github.com/xo/terminfo` | `v0.0.0-20220910002029-abceb7e1c41e` | MIT |
 | `github.com/yuin/goldmark` | `v1.7.8` | MIT |
 | `github.com/yuin/goldmark-emoji` | `v1.0.5` | MIT |
+| `golang.org/x/image` | `v0.22.0` | BSD-3-Clause |
 | `golang.org/x/net` | `v0.39.0` | BSD-3-Clause |
 | `golang.org/x/sync` | `v0.19.0` | BSD-3-Clause |
 | `golang.org/x/sys` | `v0.47.0` | BSD-3-Clause |
@@ -935,6 +936,7 @@ SOFTWARE.
 
 ### Notice 25: BSD-3-Clause
 
+- `golang.org/x/image`
 - `golang.org/x/net`
 - `golang.org/x/sync`
 - `golang.org/x/sys`

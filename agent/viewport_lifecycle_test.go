@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -265,9 +264,7 @@ func TestViewportStorageFailureKeepsQueueAndBlocksNextExecution(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(st.Dir, meta.ID+".jsonl")
-	if err := os.Rename(path, path+".preserved"); err != nil {
-		t.Fatal(err)
-	}
+	restore := failSessionWrite(t, path)
 	close(finish)
 	ev := waitForEvent(t, ch, EventError, 5*time.Second)
 	if !ev.Unsaved || s.QueueDepth(meta.ID) != 1 || s.IsBusy(meta.ID) {
@@ -279,9 +276,7 @@ func TestViewportStorageFailureKeepsQueueAndBlocksNextExecution(t *testing.T) {
 	if calls.Load() != 1 {
 		t.Fatalf("started %d provider requests", calls.Load())
 	}
-	if err := os.Rename(path+".preserved", path); err != nil {
-		t.Fatal(err)
-	}
+	restore()
 }
 
 func TestViewportInterleavingPartsRoundTrip(t *testing.T) {

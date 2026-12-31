@@ -2,6 +2,7 @@ package tools
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 const (
@@ -240,25 +242,83 @@ func grepFile(ctx context.Context, w *strings.Builder, re *regexp.Regexp, path s
 		return 0, 0, true, nil
 	}
 
-	sc := bufio.NewScanner(br)
-	sc.Buffer(make([]byte, 64*1024), 1024*1024)
-	lineNo := 0
-	for sc.Scan() {
+	for lineNo := 1; ; lineNo++ {
 		if err := ctx.Err(); err != nil {
 			return emitted, matched, false, err
 		}
-		lineNo++
-		line := sc.Bytes()
-		if re.Match(line) {
-			matched++
-			if emitted >= budget {
-				continue
+		if _, err := br.Peek(1); err != nil {
+			if errors.Is(err, io.EOF) {
+				err = nil
 			}
-			fmt.Fprintf(w, "%s:%d: %s\n", path, lineNo, matchPreview(line))
-			emitted++
+			return emitted, matched, false, err
+		}
+		buf, _ := br.Peek(br.Buffered())
+		var hit bool
+		discard := 0
+		var preview []byte
+		if end := bytes.IndexByte(buf, '\n'); end >= 0 {
+			preview = bytes.TrimSuffix(buf[:end], []byte{'\r'})
+			hit = re.Match(preview)
+			discard = end + 1
+		} else {
+			// Match across buffer boundaries without retaining a whole
+			// minified file. MatchReader may stop before the line ends.
+			line := grepLine{br: br}
+			hit = re.MatchReader(&line)
+			for !line.done {
+				line.ReadRune()
+			}
+			if line.err != nil {
+				return emitted, matched, false, line.err
+			}
+			preview = line.preview
+		}
+		if hit {
+			matched++
+			if emitted < budget {
+				fmt.Fprintf(w, "%s:%d: %s\n", path, lineNo, matchPreview(preview))
+				emitted++
+			}
+		}
+		if discard > 0 {
+			br.Discard(discard)
 		}
 	}
-	return emitted, matched, false, sc.Err()
+}
+
+// Present one physical line to regexp, excluding its LF or CRLF terminator.
+type grepLine struct {
+	br      *bufio.Reader
+	preview []byte
+	done    bool
+	err     error
+}
+
+func (l *grepLine) ReadRune() (rune, int, error) {
+	if l.done {
+		return 0, 0, io.EOF
+	}
+	r, n, err := l.br.ReadRune()
+	if r == '\r' {
+		next, peekErr := l.br.Peek(1)
+		if peekErr == io.EOF || len(next) > 0 && next[0] == '\n' {
+			if len(next) > 0 {
+				l.br.Discard(1)
+			}
+			r = '\n'
+		}
+	}
+	if err != nil || r == '\n' {
+		l.done = true
+		if err != io.EOF {
+			l.err = err
+		}
+		return 0, 0, io.EOF
+	}
+	if len(l.preview) <= grepMaxLineLen {
+		l.preview = utf8.AppendRune(l.preview, r)
+	}
+	return r, n, nil
 }
 
 func containsNul(b []byte) bool {

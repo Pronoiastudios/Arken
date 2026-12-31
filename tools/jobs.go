@@ -8,11 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os/exec"
 	"sort"
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 )
 
 type jobSessionKey struct{}
@@ -32,16 +32,24 @@ type JobManager struct {
 
 type JobInfo struct {
 	ID, Session, Command, Directory, Status string
-	Started                                 time.Time
+	Started, finished                       time.Time
+}
+
+func (j JobInfo) elapsed() time.Duration {
+	end := j.finished
+	if end.IsZero() {
+		end = time.Now()
+	}
+	return end.Sub(j.Started).Truncate(time.Second)
 }
 
 type shellJob struct {
 	info     JobInfo
 	cancel   context.CancelFunc
 	done     chan struct{}
-	buf      boundedCombinedBuffer
-	result   string
-	finished time.Time // completion order, independent of launch order
+	buf      jobLog
+	exitCode int
+	failure  string
 	reported bool
 }
 
@@ -51,6 +59,18 @@ func (m *JobManager) Run(ctx context.Context, raw json.RawMessage) (string, erro
 	var a bashArgs
 	if err := json.Unmarshal(raw, &a); err != nil {
 		return "", fmt.Errorf("bad arguments: %w", err)
+	}
+	if a.Offset != nil || a.TailLines != nil {
+		switch {
+		case a.Action != "output":
+			return "", errors.New("offset and tail_lines are only used with output")
+		case a.Offset != nil && a.TailLines != nil:
+			return "", errors.New("choose either offset or tail_lines")
+		case a.Offset != nil && *a.Offset < 0:
+			return "", errors.New("offset must be non-negative")
+		case a.TailLines != nil && *a.TailLines < 1:
+			return "", errors.New("tail_lines must be positive")
+		}
 	}
 	var wait time.Duration
 	if a.WaitSeconds != nil {
@@ -84,7 +104,7 @@ func (m *JobManager) Run(ctx context.Context, raw json.RawMessage) (string, erro
 			var lines []string
 			for _, j := range m.List() {
 				if j.Session == owner {
-					lines = append(lines, fmt.Sprintf("%s %s: %s", j.ID, j.Status, j.Command))
+					lines = append(lines, fmt.Sprintf("%s %s elapsed=%s: %s", j.ID, j.Status, j.elapsed(), j.Command))
 				}
 			}
 			if len(lines) == 0 {
@@ -122,7 +142,7 @@ func (m *JobManager) Run(ctx context.Context, raw json.RawMessage) (string, erro
 		}
 		// A job can leave the retained set as it completes. Read the job
 		// this call already looked up and authorized.
-		return m.output(j), nil
+		return m.output(j, a)
 	default:
 		return "", errors.New("action must be run, list, output or stop")
 	}
@@ -181,24 +201,24 @@ func (m *JobManager) start(caller context.Context, owner string, a bashArgs) (st
 	m.mu.Unlock()
 	go func() {
 		runErr := cmd.Wait()
-		result, resultErr := bashResult(ctx, runctx, timeout, &j.buf, runErr)
-		status := "completed"
-		if runErr != nil {
-			status = "failed"
-		}
-		if runctx.Err() == context.DeadlineExceeded {
-			status = "timed out"
-		}
-		if ctx.Err() != nil {
-			status = "stopped"
-		}
-		if resultErr != nil {
-			result = resultErr.Error()
-		}
+		finished := time.Now()
 		m.mu.Lock()
-		j.result = result
-		j.info.Status = status
-		j.finished = time.Now()
+		var ee *exec.ExitError
+		switch {
+		case ctx.Err() != nil:
+			j.info.Status = "stopped"
+		case runctx.Err() == context.DeadlineExceeded:
+			j.info.Status = "timed out"
+		case runErr == nil:
+			j.info.Status = "completed"
+		case errors.As(runErr, &ee):
+			j.info.Status = "failed"
+			j.exitCode = ee.ExitCode()
+		default:
+			j.info.Status = "failed"
+			j.failure = runErr.Error()
+		}
+		j.info.finished = finished
 		close(j.done)
 		m.pruneLocked()
 		m.mu.Unlock()
@@ -241,12 +261,19 @@ func (m *JobManager) Output(id string) (string, error) {
 	if j == nil {
 		return "", fmt.Errorf("no job %s", id)
 	}
-	return m.output(j), nil
+	return m.output(j, bashArgs{})
 }
 
-func (m *JobManager) output(j *shellJob) string {
-	info, output := m.inspect(j)
-	return fmt.Sprintf("[job %s %s]\n%s", info.ID, info.Status, output)
+func (m *JobManager) output(j *shellJob, a bashArgs) (string, error) {
+	info, page, err := m.inspect(j, a)
+	if err != nil {
+		return "", err
+	}
+	header := fmt.Sprintf("[job %s %s elapsed=%s next_offset=%d more=%t]", info.ID, info.Status, info.elapsed(), page.next, page.more)
+	if page.text == "" {
+		return header, nil
+	}
+	return header + "\n" + page.text, nil
 }
 
 // Inspect returns job identity and output separately so the UI can keep the
@@ -256,32 +283,28 @@ func (m *JobManager) Inspect(id string) (JobInfo, string, error) {
 	if j == nil {
 		return JobInfo{}, "", fmt.Errorf("no job %s", id)
 	}
-	info, result := m.inspect(j)
-	return info, result, nil
+	info, page, err := m.inspect(j, bashArgs{})
+	return info, page.text, err
 }
 
-func (m *JobManager) inspect(j *shellJob) (JobInfo, string) {
+func (m *JobManager) inspect(j *shellJob, a bashArgs) (JobInfo, jobPage, error) {
 	m.mu.Lock()
-	info, result := j.info, j.result
+	info, exit, failure := j.info, j.exitCode, j.failure
 	m.mu.Unlock()
 	live := info.Status == "running" || info.Status == "stopping"
-	if live {
-		result = j.buf.String()
+	page, err := j.buf.page(a.Offset, a.TailLines, live)
+	if err != nil {
+		return info, jobPage{}, err
 	}
-	// UI and repeated model polls stay small. Retention is the same 1 MiB prefix
-	// as foreground Bash, including a visible notice when further output is lost.
-	const viewLimit = 16 << 10
-	if len(result) > viewLimit {
-		cut := len(result) - viewLimit
-		for cut < len(result) && !utf8.RuneStart(result[cut]) {
-			cut++
+	switch {
+	case failure != "":
+		page.text = "could not run command: " + failure + "\n" + page.text
+	case info.Status == "completed" || info.Status == "failed":
+		if exit != 0 || page.truncated {
+			page.text = withBashFooter(strings.TrimSuffix(page.text, "\n"), exit, page.truncated)
 		}
-		result = "[earlier output omitted from this view]\n" + result[cut:]
 	}
-	if live && j.buf.Truncated() {
-		result += "\n[output retention truncated at 1 MiB]"
-	}
-	return info, result
+	return info, page, nil
 }
 
 // TakeIssues reports retained failures and timeouts once per process, even
@@ -347,7 +370,7 @@ func (m *JobManager) pruneLocked() {
 			done = append(done, j)
 		}
 	}
-	sort.Slice(done, func(i, j int) bool { return done[i].finished.Before(done[j].finished) })
+	sort.Slice(done, func(i, j int) bool { return done[i].info.finished.Before(done[j].info.finished) })
 	for len(done) > 32 {
 		delete(m.jobs, done[0].info.ID)
 		done = done[1:]

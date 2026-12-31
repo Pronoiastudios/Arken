@@ -57,7 +57,7 @@ func (w *WebsearchTool) getSearch(key string) (searchPage, bool) {
 }
 
 func (w *WebsearchTool) putSearch(key string, page searchPage) {
-	if len(page.results) == 0 {
+	if page.empty() {
 		return
 	}
 	w.cacheMu.Lock()

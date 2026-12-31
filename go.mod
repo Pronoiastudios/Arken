@@ -17,7 +17,9 @@ require (
 	github.com/clipperhouse/uax29/v2 v2.7.0
 	github.com/gen2brain/go-fitz v1.28.2
 	github.com/pelletier/go-toml/v2 v2.4.3
+	golang.org/x/image v0.22.0
 	golang.org/x/net v0.39.0
+	golang.org/x/sys v0.47.0
 	golang.org/x/term v0.45.0
 	mvdan.cc/sh/v3 v3.14.1
 )
@@ -43,6 +45,5 @@ require (
 	github.com/yuin/goldmark v1.7.8 // indirect
 	github.com/yuin/goldmark-emoji v1.0.5 // indirect
 	golang.org/x/sync v0.19.0 // indirect
-	golang.org/x/sys v0.47.0 // indirect
 	golang.org/x/text v0.24.0 // indirect
 )

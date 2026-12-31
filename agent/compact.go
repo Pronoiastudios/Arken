@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 
 	"harness/session"
 	"harness/tools"
@@ -52,7 +53,9 @@ func splitForCompaction(entries []session.Entry, keepTokens int64, policy imageP
 	var acc int64
 	i := len(entries) - 1
 	for ; i >= 0; i-- {
-		acc += estimateTokens(entries[i:i+1], policy)
+		if keepTokens > 0 {
+			acc += estimateTokens(entries[i:i+1], policy)
+		}
 		if acc >= keepTokens && len(entries)-1-i >= minKeptEntries-1 {
 			break
 		}
@@ -79,7 +82,7 @@ func validCompactionCut(entries []session.Entry, cut int) bool {
 
 func startsConversationTurn(e session.Entry) bool {
 	// Steering and recovery messages belong to the original execution turn.
-	if e.TurnID != "" && e.TurnID != e.ID {
+	if e.Type != session.EntryCompaction && e.TurnID != "" && e.TurnID != e.ID {
 		return false
 	}
 	switch e.Type {
@@ -93,11 +96,15 @@ func startsConversationTurn(e session.Entry) bool {
 	}
 }
 
-func (a *Agent) runCompaction(ctx context.Context, sessID string, tr *session.Transcript) (bool, error) {
-	return a.compactHistory(ctx, sessID, tr, false)
-}
+type compactionMode int
 
-func (a *Agent) compactHistory(ctx context.Context, sessID string, tr *session.Transcript, recovery bool) (bool, error) {
+const (
+	compactAutomatic compactionMode = iota
+	compactManual
+	compactRecovery
+)
+
+func (a *Agent) compactHistory(ctx context.Context, sessID string, tr *session.Transcript, mode compactionMode) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
@@ -113,26 +120,45 @@ func (a *Agent) compactHistory(ctx context.Context, sessID string, tr *session.T
 		return false, err
 	}
 	model := state.model
-	old, kept := splitForCompaction(ents, keepTokensForThreshold(a.compactThreshold(ctx, model)), a.imagePolicy(model))
-	retained := kept
-	if len(retained) == 0 {
-		retained = ents
+	var old, kept []session.Entry
+	var room int64
+	if mode != compactRecovery {
+		policy := a.imagePolicy(model)
+		old, kept = splitForCompaction(ents, keepTokensForThreshold(a.compactThreshold(ctx, model)), policy)
+		// An explicit request can compact a conversation that fits entirely
+		// inside the normal tail target. Keep the six-entry minimum and
+		// whole turns, and don't just re-summarize an earlier checkpoint.
+		if mode == compactManual && !slices.ContainsFunc(old, isUserTurn) {
+			old, kept = splitForCompaction(ents, 0, policy)
+			if !slices.ContainsFunc(old, isUserTurn) {
+				old, kept = nil, nil
+			}
+		}
+		retained := kept
+		if len(retained) == 0 {
+			retained = ents
+		}
+		room = a.summaryRoom(ctx, model, tr.Header, retained)
 	}
-	// A small destination window or an explicit provider rejection can require
-	// retaining fewer old turns than the normal six-entry preference. Keep the
-	// entire latest user turn and never leave an unresolved exchange behind.
-	if recovery || a.summaryRoom(ctx, model, tr.Header, retained) < 128 {
+	// A small destination window or an explicit provider rejection can
+	// require fewer than six entries, but never split the current turn.
+	if mode == compactRecovery || room < 128 {
 		old, kept = a.splitForRecovery(ctx, model, tr.Header, ents)
+		if len(kept) == 0 && mode != compactAutomatic {
+			return false, errors.New("no older complete turns can be summarized while fitting the current turn and a summary in this context window. Use :model to select a larger context window, or branch before this turn and narrow its input. Original history remains saved.")
+		}
+		if len(kept) != 0 {
+			room = a.summaryRoom(ctx, model, tr.Header, kept)
+		}
 	}
 	if len(old) == 0 || len(kept) == 0 {
-		if recovery {
-			return false, fmt.Errorf("no older complete turns can be summarized while preserving the current user/tool turn; use :model to select a larger context window, or branch before this turn and narrow its input (original history remains saved)")
+		if mode == compactManual {
+			return false, fmt.Errorf("not enough history to compact while keeping %d recent entries and complete user/tool turns", minKeptEntries)
 		}
 		return false, nil
 	}
 
 	tip := tr.TipID()
-	room := a.summaryRoom(ctx, model, tr.Header, kept)
 	summary, raw, promptHash, err := a.summarizeHistory(ctx, sessID, tip, model, summaryPromptText, old, room)
 	if err == nil {
 		err = ctx.Err()
@@ -147,12 +173,18 @@ func (a *Agent) compactHistory(ctx context.Context, sessID string, tr *session.T
 	measured, _ := measuredContextTokens(tr)
 	entry := session.Entry{
 		Type:              session.EntryCompaction,
+		TurnID:            turnIDFromContext(ctx),
 		Summary:           summary,
 		FirstKeptEntryID:  kept[0].ID,
 		TokensBefore:      measured,
 		Model:             model,
 		SummaryPromptHash: promptHash,
 		RawResponse:       raw,
+	}
+	// An explicit local compaction can have prompts waiting behind it.
+	// Keep its identity separate from turn ownership for accounting.
+	if mode == compactManual {
+		entry.ID, _ = ctx.Value(maintenanceIDKey{}).(string)
 	}
 	if state.researchKnown {
 		if state.research {
@@ -169,22 +201,29 @@ func (a *Agent) compactHistory(ctx context.Context, sessID string, tr *session.T
 	return true, nil
 }
 
+func isUserTurn(e session.Entry) bool {
+	return e.Message != nil && e.Message.Role == "user" && startsConversationTurn(e)
+}
+
 func (a *Agent) splitForRecovery(ctx context.Context, model string, header session.SessionHeader, ents []session.Entry) (old, kept []session.Entry) {
+	// Compute suffix sizes once. Reopening every image for each possible
+	// cut would make recovery quadratic in the number of image turns.
+	policy := a.imagePolicy(model)
 	lastUser := -1
-	for i, e := range ents {
-		if e.Message != nil && e.Message.Role == "user" && startsConversationTurn(e) {
+	suffix := make([]int64, len(ents)+1)
+	for i := len(ents) - 1; i >= 0; i-- {
+		if lastUser < 0 && isUserTurn(ents[i]) {
 			lastUser = i
 		}
+		suffix[i] = suffix[i+1] + estimateUnits(ents[i:i+1], policy)
 	}
-	// Cut at least half of the estimated history after a rejection. The
-	// provider remains the authority; estimates alone never trigger this retry.
-	policy := a.imagePolicy(model)
-	target := min(keepTokensForThreshold(a.compactThreshold(ctx, model)), estimateTokens(ents, policy)/2)
+	// Cut at least half the estimated history if the current turn permits.
+	target := min(keepTokensForThreshold(a.compactThreshold(ctx, model)), (suffix[0]/4+8)/2)
 	for cut := 1; cut <= lastUser; cut++ {
-		if !validCompactionCut(ents, cut) {
+		if cut != lastUser && suffix[cut]/4+8 > target {
 			continue
 		}
-		if cut != lastUser && estimateTokens(ents[cut:], policy) > target {
+		if !validCompactionCut(ents, cut) {
 			continue
 		}
 		if a.summaryRoom(ctx, model, header, ents[cut:]) < 128 {
@@ -231,7 +270,7 @@ func (a *Agent) pendingContextTokens(tr *session.Transcript, policy imagePolicy)
 }
 
 func (a *Agent) maybeAutoCompact(ctx context.Context, sessID string, tr *session.Transcript) (*session.Transcript, error) {
-	did, err := a.runCompaction(ctx, sessID, tr)
+	did, err := a.compactHistory(ctx, sessID, tr, compactAutomatic)
 	if err != nil {
 		if errors.Is(err, ErrUnsaved) || ctx.Err() != nil {
 			return tr, err
@@ -272,12 +311,5 @@ func (a *Agent) CompactNow(ctx context.Context, sessID string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	did, err := a.runCompaction(ctx, sessID, tr)
-	if err != nil {
-		return false, err
-	}
-	if !did {
-		return false, fmt.Errorf("not enough history to compact (the most recent %d entries always stay verbatim)", minKeptEntries)
-	}
-	return true, nil
+	return a.compactHistory(ctx, sessID, tr, compactManual)
 }

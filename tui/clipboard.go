@@ -14,12 +14,48 @@ import (
 	"unicode/utf8"
 
 	"harness/tools"
+
+	tea "charm.land/bubbletea/v2"
 )
+
+type clipboardRead struct {
+	cancel context.CancelFunc
+}
+
+type clipboardResult struct {
+	read *clipboardRead
+	data []byte
+	path string
+	err  error
+}
+
+func (m *mainScreen) cancelPaste() {
+	if m.paste != nil {
+		m.paste.cancel()
+		m.paste = nil
+	}
+}
+
+func (m mainScreen) pasteClipboard() (mainScreen, tea.Cmd) {
+	m.cancelPaste()
+	ctx, cancel := context.WithCancel(context.Background())
+	read := &clipboardRead{cancel: cancel}
+	m.paste = read
+	return m, func() tea.Msg {
+		defer cancel()
+		data, err := clipboardImageBytes(ctx)
+		result := clipboardResult{read: read, data: data, err: err}
+		if err == errNoClipboardImage && ctx.Err() == nil {
+			result.path = clipboardImagePath(ctx)
+		}
+		return result
+	}
+}
 
 // A clipboard path is optional. Only read a single bounded line of text,
 // never the default clipboard format (which can itself be binary).
-func clipboardImagePath() string {
-	data, err := readClipboard("text", "UTF8_STRING", 4096)
+func clipboardImagePath(ctx context.Context) string {
+	data, err := readClipboard(ctx, "text", "UTF8_STRING", 4096)
 	if err != nil || !utf8.Valid(data) {
 		return ""
 	}
@@ -34,8 +70,8 @@ func clipboardImagePath() string {
 // without writing anything to disk. Naming happens later, at attach time,
 // so the user-confirmed filename — not a random temp name — is what the
 // model reads in its [attached image: name] caption.
-func clipboardImageBytes() ([]byte, error) {
-	out, err := readClipboard("image/png", "image/png", tools.MaxImageBytes)
+func clipboardImageBytes(ctx context.Context) ([]byte, error) {
+	out, err := readClipboard(ctx, "image/png", "image/png", tools.MaxImageBytes)
 	if errors.Is(err, errClipboardTooLarge) {
 		return nil, tools.ErrImageTooLarge
 	}
@@ -50,8 +86,8 @@ var (
 	errClipboardTooLarge = errors.New("clipboard data exceeds limit")
 )
 
-func readClipboard(waylandType, xType string, limit int64) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+func readClipboard(parent context.Context, waylandType, xType string, limit int64) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "xclip", "-selection", "clipboard", "-t", xType, "-o")
 	if os.Getenv("WAYLAND_DISPLAY") != "" {
@@ -66,6 +102,9 @@ func readClipboard(waylandType, xType string, limit int64) ([]byte, error) {
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
+	// A helper child can keep stdout open after the command is killed.
+	stop := context.AfterFunc(ctx, func() { _ = pipe.Close() })
+	defer stop()
 	out, readErr := io.ReadAll(io.LimitReader(pipe, limit+1))
 	if readErr != nil || int64(len(out)) > limit {
 		_ = cmd.Process.Kill()

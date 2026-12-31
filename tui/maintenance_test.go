@@ -48,6 +48,8 @@ func TestEscapeCancelsMaintenanceBeforeWorkerStarts(t *testing.T) {
 				m.main.input.SetValue(":compact")
 			} else {
 				m.main, _ = m.main.openBranch()
+				// Enter on the current reply closes the picker without starting a jump.
+				m.main, _ = m.main.Update(keyPress(tea.KeyUp, 0))
 			}
 			m.main, cmd = m.main.Update(keyPress(tea.KeyEnter, 0))
 			op := m.main.maintenance

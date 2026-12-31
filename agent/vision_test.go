@@ -254,7 +254,12 @@ func TestRenderContextUserImages(t *testing.T) {
 
 func TestSnapshotSurvivesOriginalDeletion(t *testing.T) {
 	dir := t.TempDir()
-	picPath := writeTestPNG(t, dir)
+	// A 255-byte name leaves no space for an inline snapshot ID.
+	name := strings.Repeat("界", 83) + "xx.png"
+	picPath := filepath.Join(dir, name)
+	if err := os.Rename(writeTestPNG(t, dir), picPath); err != nil {
+		t.Fatal(err)
+	}
 
 	var reqs []chatRequest
 	srv := scriptedServer(t, []string{textSSE("I see it."), textSSE("still see it.")}, &reqs)
@@ -293,7 +298,7 @@ func TestSnapshotSurvivesOriginalDeletion(t *testing.T) {
 	}
 	var replayCaption bool
 	for _, m := range reqs[1].Messages {
-		if m.Role == "user" && strings.Contains(m.Content, "[attached image: pic.png]") && len(m.Images) == 1 {
+		if m.Role == "user" && strings.Contains(m.Content, "[attached image: "+name+"]") && len(m.Images) == 1 {
 			replayCaption = true
 		}
 	}
@@ -465,13 +470,20 @@ func TestStagedImageCleanupKeepsUserFiles(t *testing.T) {
 			}
 			switch action {
 			case "snapshot":
-				images, err := a.preparePendingImages(meta.ID)
-				if err != nil || len(images) != 2 {
-					t.Fatalf("snapshots %v %v", images, err)
+				svc := NewService(a)
+				defer svc.Shutdown()
+				op := svc.BeginMaintenance(meta.ID)
+				if op == nil {
+					t.Fatal("could not reserve maintenance lane")
 				}
-				if err := checkImage(images[1]); err != nil {
+				defer op.Finish(nil, "")
+				if err := svc.Send(meta.ID, "queued"); err != nil {
 					t.Fatal(err)
 				}
+				if _, count, ok := svc.QueuedHeadImages(meta.ID); !ok || count != 2 {
+					t.Fatalf("queued images = %d", count)
+				}
+				svc.ClearQueue(meta.ID)
 			case "clear":
 				a.ClearImages(meta.ID)
 			case "shutdown":

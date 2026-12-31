@@ -59,7 +59,7 @@ func newNewflow(cfg *config.Config, ag *agent.Agent, from screenID, startDir, se
 func (n newflow) Update(msg tea.Msg) (newflow, tea.Cmd) {
 	switch msg := msg.(type) {
 	case catalogMsg:
-		n.applyCatalog(msg)
+		n.receiveCatalog(msg)
 	case tea.WindowSizeMsg:
 		n.width = msg.Width
 		n.height = msg.Height
@@ -164,11 +164,11 @@ func (n newflow) finish(msg tea.KeyPressMsg) (newflow, tea.Cmd) {
 			return n, nil
 		}
 		n.scr = newmodel
-		n.loading = true
-		return n, n.loadCatalog()
+		cmd := n.loadCatalog()
+		return n, cmd
 	case newmodel:
 		full := n.resolvedPath()
-		if n.loading || full == "" || n.cur < 0 || n.cur >= len(n.visibleModels()) {
+		if n.loading != nil || full == "" || n.cur < 0 || n.cur >= len(n.visibleModels()) {
 			return n, nil
 		}
 		return n, n.created(full)
@@ -217,13 +217,13 @@ func (n newflow) View() string {
 }
 
 func (n newflow) renderFolder() string {
-	rows := []string{popupHeader("Directory"), "", n.fb.filter.View(), ""}
+	rows := []string{popupHeader("Directory"), "", pickerFilterView(n.fb.filter, n.width-4), ""}
 	vis := n.fb.visible()
 	if len(vis) == 0 {
 		rows = append(rows, dim.Render("no folders match"))
 	}
 	total := len(vis) + 1 // here row + one row per visible folder
-	start, end := modelWindow(n.fb.cursor, total, pickerRowLimit(n.height, 9, folderRowLimit))
+	start, end := modelWindow(n.fb.cursor, total, pickerRowLimit(n.height, filteredPickerFixedRows, folderRowLimit))
 	if start > 0 {
 		rows = append(rows, dimmer.Render(fmt.Sprintf("  ↑ %d more", start)))
 	}
@@ -243,7 +243,7 @@ func (n newflow) renderFolder() string {
 		}
 		name := pickerPathText(vis[i-1])
 		if n.width > 0 {
-			name = ansi.Truncate(name, max(1, n.width-4), "…")
+			name = ansi.Truncate(name, max(1, n.width-6), "…")
 		}
 		p := "  "
 		label := text.Render(name)
@@ -259,7 +259,7 @@ func (n newflow) renderFolder() string {
 	if n.fb.err != "" {
 		rows = append(rows, amber.Render(n.fb.err))
 	}
-	return lipglossJoinVertical(rows...) + "\n\n" + renderHint(folderPickerStatus(n.width, n.fb.cursor == 0), "↑↓", "enter", "←")
+	return lipglossJoinVertical(rows...) + "\n\n" + renderHint(folderPickerStatus(n.width-4, n.fb.cursor == 0), "↑↓", "enter", "←")
 }
 
 func folderPickerStatus(width int, here bool) string {
@@ -276,7 +276,7 @@ func folderPickerStatus(width int, here bool) string {
 
 func (n newflow) renderModel() string {
 	rows := n.renderModelRows(n.width, n.height)
-	status := modelPickerStatus(n.width)
+	status := modelPickerStatus(n.width - 4)
 	return lipglossJoinVertical(rows...) + "\n\n" + renderHint(status, "↑↓", "enter", "esc")
 }
 

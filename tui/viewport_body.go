@@ -89,8 +89,19 @@ func (m *mainScreen) renderBody() string {
 		rendered := c.text
 		// cachedItem has already trimmed before wrapping. Every visual
 		// row, including wrapped spaces, owns a row of selection metadata.
-		if kind != kindUser && rendered == "" {
+		if rendered == "" {
 			return
+		}
+		// Insert a separator only when a block is actually going to be
+		// emitted. Even a blank user bubble can own several mapped rows.
+		if len(rows) > 0 {
+			rows = append(rows, "")
+			soft = append(soft, false)
+			joins = append(joins, "")
+			code = append(code, false)
+			insets = append(insets, 0)
+			ends = append(ends, -1)
+			line++
 		}
 		height := lipgloss.Height(rendered)
 		if height < 1 {
@@ -111,44 +122,14 @@ func (m *mainScreen) renderBody() string {
 		}
 		line += height
 	}
-	closeBlock := func() {
-		// With per-block edge normalization on append, only whole-row
-		// separators (or emptied blocks) can dangle here. A user bubble is
-		// never whitespace-only as a whole, so its padding survives.
-		for len(rows) > 0 && isBlankVisualLine(rows[len(rows)-1]) {
-			rows = rows[:len(rows)-1]
-			if len(soft) > 0 {
-				soft = soft[:len(soft)-1]
-				joins = joins[:len(joins)-1]
-				code = code[:len(code)-1]
-				insets = insets[:len(insets)-1]
-				ends = ends[:len(ends)-1]
-			}
-			line--
-		}
-	}
-	separator := func() {
-		closeBlock()
-		if len(rows) > 0 {
-			rows = append(rows, "")
-			soft = append(soft, false)
-			joins = append(joins, "")
-			code = append(code, false)
-			insets = append(insets, 0)
-			ends = append(ends, -1)
-			line++
-		}
-	}
 	for i := range m.items {
 		it := m.items[i]
 		if it.kind == kindReason && !m.showReason {
 			continue
 		}
-		separator()
 		appendBlock(false, i, it)
 	}
 	if (m.localUser != "" || m.localUserImages > 0) && (m.localUserID == "" || !seen[m.localUserID]) {
-		separator()
 		appendBlock(true, -1, item{id: m.localUserID, kind: kindUser, text: m.localUser, imageCount: m.localUserImages})
 	}
 	for i := range m.live {
@@ -160,10 +141,8 @@ func (m *mainScreen) renderBody() string {
 			continue
 		}
 		// Stable IDs let completed live blocks reuse their saved-block cache.
-		separator()
 		appendBlock(true, i, it)
 	}
-	closeBlock()
 	if m.perTurn != "" {
 		rows = append(rows, "", "  "+dim.Render(m.perTurn))
 		soft = append(soft, false, false)

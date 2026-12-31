@@ -48,7 +48,7 @@ func (a *Agent) BranchTo(ctx context.Context, sessID, targetID string, summarize
 	}
 	// A saved conversation leaf remains a no-op. A cancellation with no saved
 	// reply is itself the selectable boundary, including when it is the leaf.
-	if oldLeaf == targetID && !isCanceledTurnOutcome(target) {
+	if !isCanceledTurnOutcome(target) && (oldLeaf == targetID || CurrentBranchTarget(tr) == targetID) {
 		return "", nil
 	}
 	// Blueprint §15.8.2 deliberately forks before a selected conversation
@@ -117,6 +117,7 @@ func (a *Agent) BranchTo(ctx context.Context, sessID, targetID string, summarize
 	} else if err := a.store.SetLeaf(sessID, newLeaf); err != nil {
 		return "", err
 	}
+	a.reg.ExpireWebRefs(sessID)
 	on, found := a.RecordedResearchState(sessID)
 	if !found {
 		on = true
@@ -177,6 +178,59 @@ func (a *Agent) LabelEntry(sessID, entryID, label string) error {
 		return err
 	}
 	return a.labelEntryLoaded(sessID, tr, entryID, label)
+}
+
+// CurrentBranchTarget skips trailing metadata. Keep navigation available
+// for recovering from a corrupt cut and for explicitly canceled steps.
+func CurrentBranchTarget(tr *session.Transcript) string {
+	path, err := tr.PathToLeaf()
+	if err != nil {
+		return ""
+	}
+	for i := len(path) - 1; i >= 0; i-- {
+		e := path[i]
+		switch e.Type {
+		case session.EntryLabel, session.EntryModelChange, session.EntryReasoningChange, session.EntryActiveTools:
+			continue
+		case session.EntryCompaction:
+			if _, err := session.Splice(path); err != nil {
+				return ""
+			}
+		case session.EntryCustomMessage:
+			if e.CustomType != "turn_outcome" || isCanceledTurnOutcome(e) {
+				return ""
+			}
+		case session.EntryMessage:
+			if e.Message != nil && (e.Message.Role == "user" || e.Message.Role == "assistant") {
+				return e.ID
+			}
+			return ""
+		default:
+			return ""
+		}
+	}
+	return ""
+}
+
+// LabelTurn resolves the final message of the captured turn, even if a
+// queued successor has since acquired and released the lease.
+func (a *Agent) LabelTurn(sessID, turnID, label string) error {
+	unlock, err := a.lockSession(sessID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	tr, err := a.store.Load(sessID)
+	if err != nil {
+		return err
+	}
+	for i := len(tr.Entries) - 1; i >= 0; i-- {
+		e := tr.Entries[i]
+		if e.TurnID == turnID && e.Message != nil && (e.Message.Role == "user" || e.Message.Role == "assistant") {
+			return a.labelEntryLoaded(sessID, tr, e.ID, label)
+		}
+	}
+	return errors.New("turn was not saved; label not applied")
 }
 
 // LabelCurrent labels the most recent navigable turn on the active path. If

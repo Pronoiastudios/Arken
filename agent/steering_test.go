@@ -142,22 +142,27 @@ func TestSteeringHoldCancelAndStorageFailure(t *testing.T) {
 		t.Fatal("cancellation consumed steering")
 	}
 	// A regular file in place of the storage directory forces an append error.
+	dir := st.Dir
 	st.Dir = image
 	if _, err := svc.injectQueued(ctx, meta.ID, "original", "missing"); err == nil {
 		t.Fatal("expected storage failure")
 	}
-	if svc.QueueDepth(meta.ID) != 1 || svc.blocked[meta.ID] == nil {
-		t.Fatal("failed save lost queue or failed to block")
+	if svc.QueueDepth(meta.ID) != 1 || !svc.QueuedMessages(meta.ID)[0].Held || svc.blocked[meta.ID] != nil {
+		t.Fatal("pre-write failure must hold only the steering prompt")
 	}
 	if _, err := os.Stat(image); err != nil {
 		t.Fatal("failed save deleted attachment")
 	}
+	st.Dir = dir
 	cancel()
 	if _, err := svc.injectQueued(ctx, meta.ID, "original", "missing"); err != nil {
 		t.Fatal("canceled turn attempted injection")
 	}
 	if svc.QueuedMessages(meta.ID)[0].Text != edited {
 		t.Fatal("lost edited text")
+	}
+	if err := svc.Shutdown(); err != nil {
+		t.Fatalf("recoverable failure poisoned shutdown: %v", err)
 	}
 }
 

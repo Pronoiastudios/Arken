@@ -2,7 +2,6 @@ package tui
 
 import (
 	"fmt"
-	"harness/config"
 	"math"
 	"slices"
 	"strings"
@@ -80,6 +79,9 @@ func runDiscuss(m mainScreen) (mainScreen, tea.Cmd) {
 		return m, nil
 	}
 	_, err := m.svc.A.ToggleResearch(m.sessID)
+	if err == nil {
+		m.load()
+	}
 	if err != nil {
 		m.setNotice(err.Error())
 	}
@@ -182,15 +184,14 @@ func runTokens(m mainScreen) (mainScreen, tea.Cmd) {
 }
 
 func runKey(m mainScreen) (mainScreen, tea.Cmd) {
-	if m.cfg != nil && m.cfg.CredentialSocket != "" {
-		m.setTransient(config.ServiceKeyNotice)
-		return m, nil
-	}
 	if m.streaming || m.svc.IsAnyBusy() {
 		m.setTransient(busyNotice)
 		return m, nil
 	}
 	m.resetEditor()
+	if m.cfg != nil && m.cfg.CredentialSocket != "" {
+		return m.rotateServiceKey()
+	}
 	m.openKeyInput()
 	return m, nil
 }
@@ -348,7 +349,6 @@ func runModel(m mainScreen) (mainScreen, tea.Cmd) {
 	m.resetEditor()
 	mp := newModelPicker(m.cfg, m.svc.A, m.model)
 	m.mp = &mp
-	m.mp.loading = true
 	return m, m.mp.loadCatalog()
 }
 

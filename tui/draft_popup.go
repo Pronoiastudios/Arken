@@ -89,5 +89,5 @@ func (m mainScreen) renderDraftPopup() string {
 	rows := []string{popupHeader(clip(title)), "", e.View(), amber.Render(clip(p.err)),
 		clip(renderHint("enter apply · esc discard · shift+enter newline", "enter", "esc", "shift+enter")),
 		clip(renderHint("pgup/pgdown scroll · ctrl+home start · ctrl+end end", "pgup/pgdown", "ctrl+home", "ctrl+end"))}
-	return lipgloss.NewStyle().MarginLeft(2).MarginTop(1).Render(strings.Join(rows, "\n"))
+	return popupFrame.Render(lipgloss.PlaceHorizontal(w, lipgloss.Left, strings.Join(rows, "\n")))
 }

@@ -51,7 +51,7 @@ func shortDate(iso string) string {
 type searchPage struct {
 	results     []searxResult
 	cards, note string
-	silent      []string
+	silent      engineFailures
 }
 
 func (p searchPage) empty() bool { return len(p.results) == 0 && p.cards == "" }
@@ -345,12 +345,12 @@ func (w *WebsearchTool) parseSearchResults(ctx context.Context, body []byte, sta
 	results := dedupResults(append(usable, indirect...))
 	cards := sr.cards()
 	if len(results) == 0 && cards == "" {
-		if names := silentEngines(sr.UnresponsiveEngines); len(names) > 0 {
+		if failures := silentEngines(sr.UnresponsiveEngines); failures.count > 0 {
 			hint := w.otherSearchEngines(ctx, opts, sr.UnresponsiveEngines)
 			if ctx.Err() != nil {
 				return searchPage{}, ctx.Err()
 			}
-			return searchPage{}, fmt.Errorf("no results while engines failed: %s. Change engines or categories before searching again. Repeating the query won't clear a block.%s", strings.Join(names, ", "), hint)
+			return searchPage{}, fmt.Errorf("no results while engines failed: %s. Change engines or categories before searching again. Repeating the query won't clear a block.%s", failures.description(), hint)
 		}
 		if len(sr.Results) > 0 {
 			return searchPage{}, errors.New("search returned results but none had usable HTTP(S) addresses")
@@ -416,8 +416,8 @@ func (w *WebsearchTool) presentSearch(ctx context.Context, page searchPage, opts
 		}
 		b.WriteString("\n")
 	}
-	if names := page.silent; len(names) > 0 {
-		fmt.Fprintf(&b, "\n[%d engine(s) silent: %s]", len(names), strings.Join(names, ", "))
+	if failures := page.silent; failures.count > 0 {
+		fmt.Fprintf(&b, "\n[%d engine(s) silent: %s]", failures.count, failures.description())
 	}
 	if len(page.results) > 0 {
 		charCap := w.maxChars
@@ -429,9 +429,10 @@ func (w *WebsearchTool) presentSearch(ctx context.Context, page searchPage, opts
 	owner, _ := ctx.Value(jobSessionKey{}).(string)
 	w.refMu.Lock()
 	if w.lastRefs == nil {
-		w.lastRefs = make(map[string]map[string]string)
+		w.lastRefs = make(map[string]searchRefs)
 	}
-	w.lastRefs[owner] = refs
+	branch, _ := ctx.Value(webBranchKey{}).(string)
+	w.lastRefs[owner] = searchRefs{branch, refs}
 	w.refMu.Unlock()
 	return strings.TrimSpace(b.String()) + page.note
 }
@@ -534,7 +535,20 @@ func snippetText(s string) string {
 
 // Preserve reasons: a rate limit, parser failure and timeout require different
 // follow-ups. Bound external diagnostics just like snippets.
-func silentEngines(ues [][]string) []string {
+type engineFailures struct {
+	count int
+	names []string
+}
+
+func (f engineFailures) description() string {
+	desc := strings.Join(f.names, ", ")
+	if f.count > len(f.names) {
+		desc += fmt.Sprintf(" [%d more omitted]", f.count-len(f.names))
+	}
+	return desc
+}
+
+func silentEngines(ues [][]string) engineFailures {
 	var names []string
 	seen := map[string]bool{}
 	for _, ue := range ues {
@@ -542,21 +556,21 @@ func silentEngines(ues [][]string) []string {
 			continue
 		}
 		name := snippetText(ue[0])
+		if name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		if len(names) >= 32 {
+			continue
+		}
 		if len(ue) > 1 {
 			if reason := snippetText(strings.Join(ue[1:], "; ")); reason != "" {
 				name += " (" + reason + ")"
 			}
 		}
-		if !seen[name] {
-			seen[name] = true
-			names = append(names, name)
-		}
-		if len(names) == 32 {
-			names = append(names, "[remaining failures omitted]")
-			break
-		}
+		names = append(names, name)
 	}
-	return names
+	return engineFailures{len(seen), names}
 }
 
 type searchEngine struct {

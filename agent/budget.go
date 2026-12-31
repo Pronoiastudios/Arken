@@ -3,9 +3,10 @@ package agent
 import (
 	"context"
 	"encoding/json"
-	"os"
+	"unicode/utf8"
 
 	"harness/session"
+	"harness/tools"
 )
 
 const minKeptEntries = 6
@@ -18,11 +19,17 @@ const minKeptEntries = 6
 // cache because system prefix + summary + tail stay stable.
 const maxKeptVerbatimTokens = 60000
 
-// fallbackImageTokens keeps a vanished snapshot from estimating zero, which
-// would make the splitter keep too much verbatim exactly where images hurt.
-// The wire cost of a missing snapshot is only the unavailable-caption text,
-// so this errs toward summarizing slightly more rather than keeping too much.
-const fallbackImageTokens = 1500
+// Models resize and tokenize images differently. Approximate a 32-pixel
+// patch grid with fixed overhead and a ceiling for large images. File
+// compression and base64 expansion affect transport, not visual detail.
+func estimateImageTokens(path string) int64 {
+	width, height, err := tools.ImageDimensions(path)
+	if err != nil || width <= 0 || height <= 0 {
+		return 1500
+	}
+	cols, rows := (int64(width)+31)/32, (int64(height)+31)/32
+	return min(4096, 64+cols*rows)
+}
 
 // keepTokensForThreshold is the single formula for verbatim-tail sizing so
 // production splits and tests cannot drift apart.
@@ -34,21 +41,48 @@ func keepTokensForThreshold(threshold int64) int64 {
 	return keep
 }
 
+// Units are quarter tokens. Ordinary text keeps its byte-based estimate.
+// Escaped controls and replacement characters are unusually expensive.
+func runeUnits(r rune) int {
+	switch {
+	case r == utf8.RuneError:
+		return 4
+	case r < 32 && r != '\n' && r != '\t' && r != '\r', r == 127:
+		return 6
+	default:
+		return utf8.RuneLen(r)
+	}
+}
+
+func textUnits(s string) int {
+	units := 0
+	for _, r := range s {
+		units += runeUnits(r)
+	}
+	return units
+}
+
 func estimateTokens(entries []session.Entry, policy imagePolicy) int64 {
+	return estimateUnits(entries, policy)/4 + 8
+}
+
+// Keep quarter-token precision when combining entry sizes for recovery.
+func estimateUnits(entries []session.Entry, policy imagePolicy) int64 {
 	var chars int
+	var imageTokens int64
 	for _, e := range entries {
 		switch e.Type {
 		case session.EntryMessage:
 			if e.Message == nil {
 				continue
 			}
-			chars += len(e.Message.Text)
+			chars += textUnits(e.Message.Text)
 			for _, tc := range e.Message.ToolCalls {
-				chars += len(tc.ID) + len(tc.Name) + len(tc.ArgumentString())
+				chars += len(tc.ID) + len(tc.Name) + textUnits(tc.ArgumentString())
 			}
 			chars += len(e.Message.ToolCallID)
 			reason := policy.omissionReason(e.Message.Role)
-			if reason != "" && len(e.Message.Images) > 0 && e.Message.Role == "toolResult" {
+			if len(e.Message.Images) > 0 && e.Message.Role == "toolResult" {
 				chars += len(toolImageCaption(e.Message.ToolCallID)) + 16
 			}
 			for _, img := range e.Message.Images {
@@ -57,30 +91,23 @@ func estimateTokens(entries []session.Entry, policy imagePolicy) int64 {
 					chars += len(label) + 1
 					continue
 				}
-				if info, err := os.Stat(img); err == nil {
-					size := info.Size()
-					if size > maxImageBytes {
-						size = maxImageBytes
-					}
-					chars += int(size)
-				} else {
-					chars += fallbackImageTokens * 4
-				}
+				chars += len("[attached image: ]") + len(originalImageName(img)) + 1
+				imageTokens += estimateImageTokens(img)
 			}
 			if reasoning, details := reasoningContextFromRaw(e.RawResponse); reasoning != "" || len(details) > 0 {
-				chars += len(reasoning)
+				chars += textUnits(reasoning)
 				for _, d := range details {
 					chars += len(d)
 				}
 			}
 		case session.EntryCustomMessage:
-			chars += len(customMessageText(e))
+			chars += textUnits(customMessageText(e))
 		case session.EntryBranchSummary, session.EntryCompaction:
-			chars += len(e.Summary)
+			chars += textUnits(e.Summary)
 		}
 		chars += 16
 	}
-	return int64(chars)/4 + 8
+	return int64(chars) + 4*imageTokens
 }
 
 // This is a source-scaled target, not an additional model call or a tokenizer
@@ -136,6 +163,25 @@ func (a *Agent) summaryRoom(ctx context.Context, model string, header session.Se
 func requestTokenEstimate(req chatRequest) int64 {
 	b, _ := json.Marshal(req)
 	return int64(len(b)+3)/4 + 8
+}
+
+// Estimate the rendered request when no provider baseline is available.
+// Count image patches, never the base64 transport bytes or JSON escapes.
+func ordinaryRequestTokens(req chatRequest) int64 {
+	messages := req.Messages
+	req.Messages = nil
+	n := requestTokenEstimate(req)
+	for _, m := range messages {
+		units := textUnits(m.Content) + textUnits(m.Reasoning) + len(m.ToolCallID)
+		for _, d := range m.ReasoningDetails {
+			units += len(d)
+		}
+		for _, call := range m.ToolCalls {
+			units += len(call.ID) + len(call.Function.Name) + textUnits(call.Function.Arguments)
+		}
+		n += int64(units+3)/4 + 4 + m.imageTokens
+	}
+	return n
 }
 
 func (a *Agent) compactThreshold(ctx context.Context, model ...string) int64 {

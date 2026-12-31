@@ -76,7 +76,7 @@ const (
 
 const DefaultWebSearchCategories = "general"
 
-const ServiceKeyNotice = "The credential service manages this key. Rotate it through the service installer."
+const ServiceKeyNotice = "The credential service manages this key. Use :key in an interactive Arken session."
 
 // CredentialServiceFailure is the response body produced by the local proxy
 // when it cannot deliver an upstream response.

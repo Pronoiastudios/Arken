@@ -103,10 +103,10 @@ func TestLocalAuditSearchSemantics(t *testing.T) {
 
 func TestLocalAuditGrepLongLinesAndUnicode(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "long")
-	os.WriteFile(p, []byte("needle\n"+strings.Repeat("x", 2<<20)+"\nneedle\n"), 0600)
+	os.WriteFile(p, []byte("needle\n"+strings.Repeat("x", 2<<20)+"needle\r\nneedle"), 0600)
 	out, err := call(t, runGrep, map[string]any{"path": p, "pattern": "needle"})
-	if err == nil && !strings.Contains(out, ":3:") {
-		t.Fatalf("silently stopped searching long file: %q", out)
+	if err != nil || !strings.Contains(out, ":2:") || !strings.Contains(out, "truncated") || !strings.Contains(out, ":3:") {
+		t.Fatalf("lost matches on or after long line: %q %v", out, err)
 	}
 	os.WriteFile(p, []byte(strings.Repeat("日", 200)+"\n"), 0600)
 	out, err = call(t, runGrep, map[string]any{"path": p, "pattern": "日"})

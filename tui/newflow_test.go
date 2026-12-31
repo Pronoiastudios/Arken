@@ -36,7 +36,7 @@ func TestTrustedDefaultStillShowsModelPicker(t *testing.T) {
 	n := newNewflow(testConfig(), nil, screenEntry, "", "")
 	n.dir = n.fb.displayPath()
 	next, cmd := n.finish(tea.KeyPressMsg{Code: tea.KeyEnter})
-	if next.scr != newmodel || !next.loading || cmd == nil {
+	if next.scr != newmodel || next.loading == nil || cmd == nil {
 		t.Fatalf("trusted default bypassed model picker: screen=%v loading=%v cmd=%v", next.scr, next.loading, cmd)
 	}
 }
@@ -45,7 +45,7 @@ func TestModelPickerCannotConfirmConfiguredFallbackWhileLoading(t *testing.T) {
 	n := newNewflow(testConfig(), nil, screenEntry, "", "")
 	n.scr = newmodel
 	n.dir = n.fb.displayPath()
-	n.loading = true
+	n.loadCatalog()
 	next, cmd := n.finish(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if cmd != nil || next.scr != newmodel {
 		t.Fatal("model confirmation escaped while provider catalogue was unresolved")

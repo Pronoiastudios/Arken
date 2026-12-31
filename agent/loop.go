@@ -221,6 +221,7 @@ type queuedSubmission struct {
 	preflight func(*session.Transcript, error) error
 	steer     func(string, string) (string, error)
 	accepted  bool
+	completed bool
 }
 
 func (a *Agent) RunTurn(ctx context.Context, sessID, userText string) error {
@@ -250,29 +251,11 @@ func (a *Agent) runTurn(ctx context.Context, sessID, userText string, queued *qu
 		a.mu.Unlock()
 	}()
 
-	var images []string
-	imagesPersisted := false
-	defer func() {
-		if !imagesPersisted && queued == nil && !errors.Is(runErr, ErrUnsaved) {
-			a.discardSnapshots(sessID, images)
-		}
-	}()
-
 	unlock, err := a.lockSession(sessID)
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	// The service has already snapshotted queued attachments. A direct
-	// submission keeps its attachments pending until it owns the session.
-	if queued != nil {
-		images = queued.images
-	} else {
-		images, err = a.preparePendingImages(sessID)
-		if err != nil {
-			return err
-		}
-	}
 	tr, err := a.store.Load(sessID)
 	if err == nil {
 		a.activateSessionResearch(sessID, tr)
@@ -288,7 +271,17 @@ func (a *Agent) runTurn(ctx context.Context, sessID, userText string, queued *qu
 	if _, err = a.sessionPrompt(tr.Header); err != nil {
 		return err
 	}
-	tr, err = a.repairOrphans(sessID, tr)
+	turnID := turnIDFromContext(ctx)
+	if turnID == "" {
+		turnID = session.NewID()
+	}
+	ctx = tools.WithWebBranch(ctx, tr.BranchID)
+	// Do not strand an unfit prompt as the first entry on a new branch.
+	// Before acceptance the service can still keep it editable in the queue.
+	if window, fresh := a.cachedWindow(a.modelForTranscript(tr)); fresh && int64(textUnits(userText))/4 >= window {
+		return fmt.Errorf("prompt alone is estimated to fill the %d-token window · narrow the prompt or choose a larger window with :model", window)
+	}
+	tr, repaired, err := a.repairOrphans(sessID, turnID, tr)
 	if err != nil {
 		return err
 	}
@@ -302,9 +295,17 @@ func (a *Agent) runTurn(ctx context.Context, sessID, userText string, queued *qu
 		prevID = e.ID
 		a.researchDebt = false
 	}
-	turnID := turnIDFromContext(ctx)
-	if turnID == "" {
-		turnID = session.NewID()
+
+	var prepared preparedImages
+	var images []string
+	if queued != nil {
+		images = queued.images
+	} else {
+		prepared, err = a.preparePendingImages(sessID)
+		if err != nil {
+			return err
+		}
+		images = prepared.snapshots
 	}
 	userEntry := session.Entry{
 		ID: turnID, TurnID: turnID,
@@ -312,13 +313,24 @@ func (a *Agent) runTurn(ctx context.Context, sessID, userText string, queued *qu
 		Message: &session.MessagePayload{Role: "user", Text: userText, Images: images, Piped: a.piped},
 	}
 	if err := a.appendEntry(sessID, prevID, &userEntry); err != nil {
+		if queued == nil {
+			// A failed flush may already have written the snapshot paths.
+			if !errors.Is(err, ErrUnsaved) {
+				a.discardSnapshots(sessID, prepared.snapshots)
+			}
+			a.restoreImages(sessID, prepared)
+		}
 		return err
 	}
-	imagesPersisted = true
 	if queued != nil {
 		queued.accepted = true
+	} else {
+		prepared.accepted()
 	}
 	a.emit(Event{Kind: EventTurnStarted, MessageID: userEntry.ID, Text: userText, ImageCount: len(images)})
+	if repaired > 0 {
+		a.emitNotice(fmt.Sprintf("[repaired %d interrupted tool call(s) from an earlier turn]", repaired))
+	}
 
 	total := TurnUsage{CacheReadKnown: true}
 	var chars int
@@ -339,13 +351,14 @@ func (a *Agent) runTurn(ctx context.Context, sessID, userText string, queued *qu
 	}
 
 	parent := userEntry.ID
+	completed := false
 	hasOutput := false
 	hasResponse := false
 	interruptedTool := ""
 	var outcomeRaw json.RawMessage
 	var outcomeTarget string
 	defer func() {
-		if errors.Is(runErr, ErrUnsaved) || (runErr == nil && ctx.Err() == nil) {
+		if completed || errors.Is(runErr, ErrUnsaved) || (runErr == nil && ctx.Err() == nil) {
 			return
 		}
 		// Durable amber outcome is the sole failure/interruption signal (the
@@ -436,31 +449,43 @@ func (a *Agent) runTurn(ctx context.Context, sessID, userText string, queued *qu
 	defer finishRecovery(false)
 	for {
 		outcomeTarget = ""
-		if !compactionAttempted {
-			tr, err = a.store.Load(sessID)
-			if err != nil {
-				return err
-			}
-			model := a.modelForTranscript(tr)
-			if pending, known := a.pendingContextTokens(tr, a.imagePolicy(model)); known && pending >= a.compactThreshold(ctx, model) {
-				compactionAttempted = true
-				tr, err = a.maybeAutoCompact(ctx, sessID, tr)
-				if err != nil {
-					if errors.Is(err, ErrUnsaved) {
-						return err
-					}
-					if ctx.Err() != nil {
-						a.endTurn(a.summaryText(total, chars, start), total)
-						return nil
-					}
-					return err
-				}
-				parent = tr.TipID()
-			}
-		}
-		req, err := a.buildRequest(sessID)
+		// Use the same current history for the request and any size advice,
+		// including tool rounds after compaction or recovery.
+		tr, err = a.store.Load(sessID)
 		if err != nil {
 			return err
+		}
+		model := a.modelForTranscript(tr)
+		pending, known := a.pendingContextTokens(tr, a.imagePolicy(model))
+		if !compactionAttempted && known && pending >= a.compactThreshold(ctx, model) {
+			compactionAttempted = true
+			tr, err = a.maybeAutoCompact(ctx, sessID, tr)
+			if err != nil {
+				if errors.Is(err, ErrUnsaved) {
+					return err
+				}
+				if ctx.Err() != nil {
+					a.endTurn(a.summaryText(total, chars, start), total)
+					return nil
+				}
+				return err
+			}
+			parent = tr.TipID()
+			pending, known = a.pendingContextTokens(tr, a.imagePolicy(model))
+		}
+		req, err := a.requestFromTranscript(sessID, tr)
+		if err != nil {
+			return err
+		}
+
+		// An offline fallback is not a known model limit. Prefer measured
+		// input plus new material over a fresh estimate of the entire chat.
+		window, fresh := a.cachedWindow(req.Model)
+		if window > 0 && !known {
+			pending = ordinaryRequestTokens(req)
+		}
+		if fresh && pending >= window {
+			return fmt.Errorf("estimated input exceeds the model window\n\nAbout %d input tokens for a %d-token window. Use :compact for older history, choose a larger window with :model, or branch before the oversized turn and narrow its input. Original history remains saved.", pending, window)
 		}
 
 		asstID := session.NewID()
@@ -528,6 +553,10 @@ func (a *Agent) runTurn(ctx context.Context, sessID, userText string, queued *qu
 			}
 			*total.UpstreamCost += *turn.Usage.UpstreamCost
 		}
+		var badRequest *genericBadRequest
+		if window > 0 && pending >= window-window/5 && errors.As(streamErr, &badRequest) {
+			streamErr = fmt.Errorf("%w\n\nThe request may be too large (about %d input tokens for a %d-token window). Use :model to choose a larger window or branch before the oversized turn and narrow its input.", streamErr, pending, window)
+		}
 		var sizeErr *contextLimitError
 		if !recoveryAttempted && ctx.Err() == nil && errors.As(streamErr, &sizeErr) && !turn.HasOutput {
 			recoveryAttempted, compactionAttempted = true, true
@@ -541,7 +570,7 @@ func (a *Agent) runTurn(ctx context.Context, sessID, userText string, queued *qu
 				return err
 			}
 			setContextStatus("[context limit reached; summarizing older turns before one retry]")
-			_, err = a.compactHistory(ctx, sessID, tr, true)
+			_, err = a.compactHistory(ctx, sessID, tr, compactRecovery)
 			if err != nil {
 				return errors.Join(streamErr, err)
 			}
@@ -646,6 +675,10 @@ func (a *Agent) runTurn(ctx context.Context, sessID, userText string, queued *qu
 		rateLimitRetries = 0
 
 		if turn.Finish != "tool_calls" || len(turn.ToolCalls) == 0 {
+			completed = true
+			if queued != nil {
+				queued.completed = true
+			}
 			a.endTurn(a.summaryText(total, chars, start), total)
 			return nil
 		}
@@ -657,7 +690,7 @@ func (a *Agent) runTurn(ctx context.Context, sessID, userText string, queued *qu
 		}
 		for i, call := range turn.ToolCalls {
 			if ctx.Err() != nil {
-				if err := a.appendSyntheticResults(sessID, &parent, callIDs(turn.ToolCalls[i:])); err != nil {
+				if err := a.appendSyntheticResults(sessID, turnID, &parent, callIDs(turn.ToolCalls[i:])); err != nil {
 					return err
 				}
 				canceled = true
@@ -693,7 +726,7 @@ func (a *Agent) runTurn(ctx context.Context, sessID, userText string, queued *qu
 				alertLoop()
 			}
 			if ctx.Err() != nil && i+1 < len(turn.ToolCalls) {
-				if err := a.appendSyntheticResults(sessID, &parent, callIDs(turn.ToolCalls[i+1:])); err != nil {
+				if err := a.appendSyntheticResults(sessID, turnID, &parent, callIDs(turn.ToolCalls[i+1:])); err != nil {
 					return err
 				}
 				canceled = true
@@ -742,10 +775,10 @@ func callIDs(calls []ToolCallAssembled) []string {
 	return ids
 }
 
-func (a *Agent) appendSyntheticResults(sessID string, parent *string, callIDs []string) error {
+func (a *Agent) appendSyntheticResults(sessID, turnID string, parent *string, callIDs []string) error {
 	for _, id := range callIDs {
 		e := session.Entry{
-			Type: session.EntryMessage,
+			Type: session.EntryMessage, TurnID: turnID,
 			Message: &session.MessagePayload{
 				Role:       "toolResult",
 				Text:       canceledResultText,
@@ -761,19 +794,19 @@ func (a *Agent) appendSyntheticResults(sessID string, parent *string, callIDs []
 	return nil
 }
 
-func (a *Agent) repairOrphans(sessID string, tr *session.Transcript) (*session.Transcript, error) {
+func (a *Agent) repairOrphans(sessID, turnID string, tr *session.Transcript) (*session.Transcript, int, error) {
 	ents, err := session.ContextEntries(tr)
 	if err != nil {
-		return tr, err
+		return tr, 0, err
 	}
 	orphans := collectOrphanedCalls(ents)
 	if len(orphans) == 0 {
-		return tr, nil
+		return tr, 0, nil
 	}
 	tip := tr.TipID()
 	for _, id := range orphans {
 		e := session.Entry{
-			Type: session.EntryMessage,
+			Type: session.EntryMessage, TurnID: turnID,
 			Message: &session.MessagePayload{
 				Role:       "toolResult",
 				Text:       orphanResultText,
@@ -782,12 +815,12 @@ func (a *Agent) repairOrphans(sessID string, tr *session.Transcript) (*session.T
 			},
 		}
 		if err := a.appendEntry(sessID, tip, &e); err != nil {
-			return tr, err
+			return tr, 0, err
 		}
 		tip = e.ID
 	}
-	a.emitNotice(fmt.Sprintf("[repaired %d interrupted tool call(s) from an earlier turn]", len(orphans)))
-	return a.store.Load(sessID)
+	tr, err = a.store.Load(sessID)
+	return tr, len(orphans), err
 }
 
 func (a *Agent) setTurnDir(cwd string) {

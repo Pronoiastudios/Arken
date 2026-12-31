@@ -25,6 +25,7 @@ type Tool struct {
 	Parameters   json.RawMessage
 	Run          RunFunc
 	RunResult    func(context.Context, json.RawMessage) (Result, error)
+	expireRefs   func(string)
 	approvalArgs func(context.Context, json.RawMessage) (json.RawMessage, error)
 }
 
@@ -167,6 +168,12 @@ func (r *Registry) Execute(ctx context.Context, name string, args json.RawMessag
 		res.Content = "(no output)"
 	}
 	return res
+}
+
+func (r *Registry) ExpireWebRefs(session string) {
+	if expire := r.byName["web"].expireRefs; expire != nil {
+		expire(session)
+	}
 }
 
 func (r *Registry) Jobs() *JobManager { return r.jobs }

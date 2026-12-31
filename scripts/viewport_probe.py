@@ -201,8 +201,11 @@ class Provider(http.server.BaseHTTPRequestHandler):
                     while not release_permission.wait(0.04):
                         if finished.is_set():
                             return
+                    command = "echo synthetic"
+                    if audit_mode:
+                        command += "\n" + ("# " + "detail " * 12 + "\n") * 40 + "echo COMMAND_END"
                     self.delta({"tool_calls": [{"index": 0, "id": "audit-deny", "type": "function",
-                        "function": {"name": "bash", "arguments": json.dumps({"command": "echo synthetic"})}}]}, "tool_calls")
+                        "function": {"name": "bash", "arguments": json.dumps({"command": command})}}]}, "tool_calls")
                 elif last_user.startswith("LONG_PASTE_START"):
                     self.delta({"content": f"PASTE_RECEIVED_{number}"}, "stop")
                 else:
@@ -369,6 +372,8 @@ trace = (root / "terminal.ansi").open("wb")
 
 def resize(width, height):
     screen.resize(lines=height, columns=width)
+    # pyte keeps old tab stops, so a tab can jump beyond the right edge.
+    screen.tabstops = set(range(8, width, 8))
     # pyte leaves its cursor outside the screen on shrink; real terminals clamp.
     screen.cursor.x = min(screen.cursor.x, width - 1)
     screen.cursor.y = min(screen.cursor.y, height - 1)
@@ -434,15 +439,20 @@ def blue_hint(text):
 
 
 def check_footer():
+    def check_live_spend():
+        footer = screen.display[-1]
+        assert footer.rstrip().endswith("$0.02") and footer.count("$") == 1, view()
+        assert screen.buffer[screen.lines - 1][footer.index("$")].fg == "57514a", view()
+
     await_text("Original visible answer")
     send(b"\t")  # Allow tools in this isolated fixture.
     send(b"start background job\r")
     await_text("Allow once")
-    assert "$0.02 · $0.02" in screen.display[-1], view()
-    report("turn and session spend update while the first tool awaits approval")
+    check_live_spend()
+    report("only the dim session total updates during tool approval")
     send(b"\x1b[B\r")
     await_text("BACKGROUND_STARTED")
-    assert "$0.02 · $0.02" in screen.display[-1], view()
+    check_live_spend()
     (root / "live-spend.txt").write_text(view())
     release_job_reply.set()
     await_text("$0.05 · $0.05")
@@ -522,7 +532,7 @@ def check_footer():
     release_footer.set()
     await_text("$0.10 · $0.15")
     assert len(requests) == 4, len(requests)
-    report("turn cost sums calls, turns green, marks interruption, and clears on next start")
+    report("green turn cost appears at completion, sums calls, marks interruption, and clears on next start")
     (root / "job-finish").touch()
     deadline=time.monotonic()+5
     while "&1" in screen.display[-1] and time.monotonic()<deadline:
@@ -939,6 +949,13 @@ def check_tui_audit():
     assert "Reference" not in view(), view()
     paste("must not edit hidden filter")
     assert "must not edit" not in view(), view()
+    for width, height in [(85, 50), (55, 18), (80, 24)]:
+        resize(width, height)
+        pump(0.2)
+        send(b"\x1b[F")  # End of a command wider and taller than the pane.
+        await_text("COMMAND_END")
+        assert all(t in view() for t in ("╭", "╮", "╰", "╯", "Permission", "› Deny", "Allow once", "PgUp/PgDn")), view()
+        assert "$0.00" in screen.display[-1], view()
     (root / "permission-over-reference.txt").write_text(view())
     send(b"\x1b")
     await_text("Reference")
@@ -1136,8 +1153,9 @@ def check_branch_picker():
         summary_row = next(i for i, line in enumerate(screen.display) if "summary [off]" in line)
         summary_col = screen.display[summary_row].index("summary [off]")
         assert abs(summary_col + len("summary [off]") / 2 - width / 2) <= 1, view()
-        assert not screen.display[summary_row - 1].strip(), view()
-        assert not screen.display[summary_row + 1].strip(), view()
+        for i in (summary_row - 1, summary_row + 1):
+            gap = screen.display[i].strip()
+            assert gap.startswith("│") and gap.endswith("│") and gap[1:-1].isspace(), view()
         assert "message 24 of 44" in view(), view()
         assert "earlier" not in view() and "later" not in view() and "×" not in view() and "•" not in view(), view()
         assert "esc close" in view(), view()
@@ -1148,8 +1166,8 @@ def check_branch_picker():
     history = [json.loads(line) for line in fixture.read_text().splitlines()]
     assert [e for e in history if e["type"] == "leaf"][-1]["targetId"] == "branch19"
     send(b":branch\r")
-    await_text("› reply  Visible branch 39")
-    send(b"\x1b[A" * 20)
+    await_text("› reply  Visible branch 19")
+    send(b"\x1b[B")
     await_text("› query  Named turn — Visible branch 20")
     send(b"\x1b[B")
     await_text("› reply  Visible branch 21")
@@ -1161,8 +1179,8 @@ def check_branch_picker():
     history = [json.loads(line) for line in fixture.read_text().splitlines()]
     assert [e for e in history if e["type"] == "leaf"][-1]["targetId"] == "branch20"
     send(b":branch\r")
-    await_text("› reply  Visible branch 39")
-    send(b"\x1b[A" * 14)
+    await_text("› query  Named turn — Visible branch 20")
+    send(b"\x1b[B" * 6)
     await_text("› reply  (canceled before output)")
     expect_style("(canceled before output)", "57514a", selected=True)
     expect_style("reply", "57514a", selected=True, strikethrough=True)
@@ -1172,8 +1190,8 @@ def check_branch_picker():
     history = [json.loads(line) for line in fixture.read_text().splitlines()]
     assert [e for e in history if e["type"] == "leaf"][-1]["targetId"] == "branch25"
     send(b":branch\r")
-    await_text("› reply  Visible branch 39")
-    send(b"\x1b[A" * 14)
+    await_text("› reply  Visible branch 25")
+    send(b"\x1b[B")
     await_text("› reply  (canceled before output)")
     send(b"\x1b")
     report("Enter branches before queries and exact canceled replies, including no-output replies; parked targets remain reachable")

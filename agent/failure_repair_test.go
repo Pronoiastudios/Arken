@@ -6,7 +6,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -149,14 +148,7 @@ func TestCompactionWriteFailureBlocksQueuedWork(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(st.Dir, tr.Header.ID+".jsonl")
-	if err := os.Rename(path, path+".preserved"); err != nil {
-		t.Fatal(err)
-	}
-	// An empty directory at this synthetic file path forces an actual write
-	// failure without filesystem-wide permissions or disk exhaustion.
-	if err := os.Mkdir(path, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	restore := failSessionWrite(t, path)
 	close(release)
 	ev := waitForEvent(t, s.Events(tr.Header.ID), EventMaintenanceDone, 5*time.Second)
 	if !ev.Unsaved || s.QueueDepth(tr.Header.ID) != 1 || s.IsAnyBusy() {
@@ -165,12 +157,7 @@ func TestCompactionWriteFailureBlocksQueuedWork(t *testing.T) {
 	if err := s.Send(tr.Header.ID, "also blocked"); !errors.Is(err, ErrUnsaved) {
 		t.Fatalf("uncertain session accepted more work: %v", err)
 	}
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(path+".preserved", path); err != nil {
-		t.Fatal(err)
-	}
+	restore()
 	after, err := st.Load(tr.Header.ID)
 	if err != nil || after.TipID() != tr.TipID() || len(after.Entries) != len(tr.Entries) {
 		t.Fatal("failed summary altered original history")

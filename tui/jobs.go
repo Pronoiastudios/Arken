@@ -98,24 +98,11 @@ func (m mainScreen) jobsKey(msg tea.KeyPressMsg) (mainScreen, tea.Cmd) {
 			if offset < 0 {
 				offset = max(0, len(lines)-page)
 			}
-			switch msg.String() {
-			case "up":
-				offset--
-			case "down":
-				offset++
-			case "pgup":
-				offset -= page
-			case "pgdown":
-				offset += page
-			case "home":
-				offset = 0
-			case "end":
-				offset = -1
+			if msg.String() == "end" {
+				m.jobs.offset = -1 // Resume following new output.
+			} else {
+				m.jobs.offset = movePickerCursor(msg.String(), offset, len(lines)-page+1, page)
 			}
-			if msg.String() != "end" {
-				offset = max(0, min(offset, max(0, len(lines)-page)))
-			}
-			m.jobs.offset = offset
 		} else if len(jobs) > 0 {
 			switch msg.String() {
 			case "up", "pgup":
@@ -181,7 +168,8 @@ func (m mainScreen) renderJobs() string {
 				selected = i
 			}
 		}
-		start, end := modelWindow(selected, len(jobs), max(1, m.height-10))
+		// Leave room for both frame edges when the action hints split.
+		start, end := modelWindow(selected, len(jobs), max(1, m.height-11))
 		if len(jobs) == 0 {
 			rows = append(rows, text.Render("No background jobs."))
 		}

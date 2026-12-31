@@ -123,8 +123,12 @@ func (s *Service) recoverCosts(sessID string) {
 				TargetID: missing.EntryID, RawResponse: raw,
 			})
 			if err != nil {
+				if !errors.Is(err, ErrUnsaved) {
+					// No record was written. It remains eligible for reconciliation.
+					return
+				}
 				s.mu.Lock()
-				s.blocked[sessID] = fmt.Errorf("%w: could not save recovered cost: %w", ErrUnsaved, err)
+				s.blocked[sessID] = fmt.Errorf("could not save recovered cost: %w", err)
 				if s.runningSess == sessID && s.turnCancel != nil {
 					s.turnCancel()
 				}

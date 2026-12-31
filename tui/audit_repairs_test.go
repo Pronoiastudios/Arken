@@ -46,7 +46,16 @@ func TestModelChangeHoldsPromptUntilExplicitRetry(t *testing.T) {
 	}
 	svc := agent.NewService(ag)
 	defer svc.Shutdown()
+	for _, e := range []session.Entry{
+		{ID: "previous", Type: session.EntryMessage, Message: &session.MessagePayload{Role: "user", Text: "earlier"}},
+		{ID: "cost", TurnID: "previous", Type: session.EntryProviderUsage, RawResponse: []byte(`{"usage":{"cost":0.12}}`)},
+	} {
+		if err := store.Append(meta.ID, e); err != nil {
+			t.Fatal(err)
+		}
+	}
 	m := newMainScreen(cfg, store, svc, meta.ID, "other")
+	m, _ = m.handleEvent(agent.Event{Kind: agent.EventTurnDone, TurnID: "previous"})
 	if _, err := ag.SwitchModel(meta.ID, cfg.DefaultModel); err != nil {
 		t.Fatal(err)
 	}
@@ -62,6 +71,9 @@ func TestModelChangeHoldsPromptUntilExplicitRetry(t *testing.T) {
 		}
 	}
 	held := next()
+	if got := stripANSI(m.spendText()); got != "$0.12 · $0.12" {
+		t.Fatalf("held prompt replaced previous turn cost: %q", got)
+	}
 	if !held.Retained || m.queue != 1 || !m.yolo || m.model != cfg.DefaultModel || requests.Load() != 0 {
 		t.Fatalf("changed model was not held and displayed: %+v", held)
 	}
@@ -104,12 +116,17 @@ func TestAuditNewSessionReceivesCatalog(t *testing.T) {
 	root.newf.fb.refresh()
 	updated, cmd := root.Update(keyPress(tea.KeyEnter, 0))
 	root = updated.(Model)
-	if cmd == nil || !root.newf.loading {
+	if cmd == nil || root.newf.loading == nil {
 		t.Fatal("setup did not start catalogue loading")
 	}
-	updated, _ = root.Update(catalogMsg{models: []agent.ModelInfo{{ID: "vendor/current"}}})
+	updated, _ = root.Update(catalogMsg{models: []agent.ModelInfo{{ID: "background"}}})
 	root = updated.(Model)
-	if root.newf.loading {
+	if _, premature := root.Update(keyPress(tea.KeyEnter, 0)); premature != nil {
+		t.Fatal("background refresh allowed early model confirmation")
+	}
+	updated, _ = root.Update(catalogMsg{request: root.newf.loading, models: []agent.ModelInfo{{ID: "vendor/current"}}})
+	root = updated.(Model)
+	if root.newf.loading != nil {
 		t.Fatal("successful catalogue response discarded: new-session picker remains loading and Enter cannot create a session")
 	}
 	updated, cmd = root.Update(keyPress(tea.KeyEnter, 0))
@@ -278,5 +295,68 @@ func TestAuditFailedAttachmentKeepsDraft(t *testing.T) {
 	m, _ := root.main.handleEnter()
 	if m.input.Value() != "A carefully written unsent prompt" {
 		t.Fatalf("failed send erased draft: editor=%q history=%v notice=%q", m.input.Value(), m.history, m.notice)
+	}
+}
+
+func TestBranchChangeHoldsStaleSendWithSameModel(t *testing.T) {
+	var posts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		posts.Add(1)
+		io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"done\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+	cfg := testConfig()
+	cfg.BaseURL = srv.URL
+	st, _ := session.NewStore(t.TempDir())
+	meta, _ := st.Create(t.TempDir(), "other window", cfg.DefaultModel)
+	svc := agent.NewService(agent.New(cfg, st, "synthetic", tools.NewRegistry(), io.Discard))
+	defer svc.Shutdown()
+	if err := svc.A.InitFreshResearch(meta.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	tr, _ := st.Load(meta.ID)
+	if err := st.AppendToBranch(meta.ID, session.Entry{ID: "first", ParentID: tr.TipID(), Type: session.EntryMessage, Message: &session.MessagePayload{Role: "user", Text: "first"}}); err != nil {
+		t.Fatal(err)
+	}
+	m := newMainScreen(cfg, st, svc, meta.ID, meta.Model)
+	other, _ := session.NewStore(st.Dir)
+	if err := other.SetLeaf(meta.ID, tr.TipID()); err != nil {
+		t.Fatal(err)
+	}
+	m, _ = m.send("private draft")
+	select {
+	case ev := <-svc.Events(meta.ID):
+		if !ev.Retained || ev.Kind != agent.EventError || posts.Load() != 0 {
+			t.Fatalf("stale send entered new branch: %+v", ev)
+		}
+		m, _ = m.handleEvent(ev)
+		if len(m.queueItems) != 1 || m.queueItems[0].Text != "private draft" || itemsContain(m.items, "first") {
+			t.Fatal("failed to hold and refresh")
+		}
+		m.resize(55, 18)
+		m, _ = runQueue(m)
+		if !strings.Contains(stripANSI(m.View()), "Conversation changed") {
+			t.Fatal("queue hid the change of branch")
+		}
+		m, _ = m.queuePickerKey(keyPress(tea.KeyEnter, 0))
+		m, _ = m.queuePickerKey(keyPress(tea.KeyEnter, 0))
+		for {
+			select {
+			case retry := <-svc.Events(meta.ID):
+				if retry.Kind == agent.EventError {
+					t.Fatal(retry.Text)
+				}
+				if retry.Kind == agent.EventTurnDone {
+					if retry.TurnID != ev.TurnID || posts.Load() != 1 {
+						t.Fatal("retry lost ownership or duplicated the prompt")
+					}
+					return
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("retry did not complete")
+			}
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("missing refusal")
 	}
 }

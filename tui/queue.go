@@ -53,7 +53,7 @@ func (m mainScreen) queuePickerKey(msg tea.KeyPressMsg) (mainScreen, tea.Cmd) {
 				text := p.editor.Value()
 				value = &text
 			}
-			if err := m.svc.FinishQueuedEdit(m.sessID, p.editing, value, m.model); err != nil {
+			if err := m.svc.FinishQueuedEdit(m.sessID, p.editing, value, m.model, m.viewID); err != nil {
 				p.err = err.Error()
 				// Escape must still let the owner leave a removed/stopped item.
 				if msg.String() != "esc" {
@@ -164,6 +164,9 @@ func (m mainScreen) queueWarning(width int) []string {
 			continue
 		}
 		if item.SubmittedModel == "" || item.SubmittedModel == m.model {
+			if item.SubmittedView != "" && item.SubmittedView != m.viewID {
+				return []string{amber.Render(ansi.Truncate("Conversation changed · review before retrying", width, "…"))}
+			}
 			continue
 		}
 		trust := "yolo off"

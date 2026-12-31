@@ -221,10 +221,19 @@ func (m mainScreen) handleEvent(ev agent.Event) (mainScreen, tea.Cmd) {
 		}
 	case agent.EventError:
 		m.clearProviderProgress()
-		m.finishTurnCost(ev.TurnID, ev.Unsaved)
+		if !ev.Retained {
+			m.finishTurnCost(ev.TurnID, ev.Unsaved)
+		}
 		notification = m.turnNotification(ev)
 		notice := ev.Text
 		if ev.Unsaved {
+			if ev.Retained {
+				// No durable turn start. Keep its only copy in the held queue.
+				m.localUser, m.localUserID, m.turnID = "", "", ""
+				m.localUserImages = 0
+				m.turnStart = time.Time{}
+				m.refreshQueue()
+			}
 			m.streaming = false
 			m.perm = nil
 		} else {

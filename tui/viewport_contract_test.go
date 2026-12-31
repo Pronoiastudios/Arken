@@ -1055,3 +1055,20 @@ func TestCopyAndSearchAcrossEveryProseWrapPath(t *testing.T) {
 		}
 	}
 }
+
+func TestBlankPromptKeepsTranscriptRowsAligned(t *testing.T) {
+	m := contractMain(t)
+	m.showReason = true
+	m.items = []item{{kind: kindUser, text: "  \n "}, {kind: kindAsst, text: "answer"}, {kind: kindReason, text: "thinking"}, {kind: kindAsst, text: "last"}}
+	m.renderBody()
+	l := m.layout
+	n := len(l.lines)
+	if len(l.soft) != n || len(l.joins) != n || len(l.code) != n || len(l.insets) != n || len(l.ends) != n {
+		t.Fatalf("%d visible rows, %d mapped", n, len(l.soft))
+	}
+	for _, b := range l.blocks {
+		if b.end > n || strings.Join(l.lines[b.start:b.end], "\n") != b.text {
+			t.Fatalf("block %s points outside its rendered rows", b.id)
+		}
+	}
+}

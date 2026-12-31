@@ -93,6 +93,33 @@ func TestWriteClipFileDisambiguates(t *testing.T) {
 	}
 }
 
+func completePaste(t *testing.T, root Model) mainScreen {
+	t.Helper()
+	updated, cmd := root.Update(keyPress('v', tea.ModCtrl|tea.ModShift))
+	root = updated.(Model)
+	if cmd == nil || root.main.paste == nil || root.main.clipNameMode {
+		t.Fatal("clipboard read must be deferred")
+	}
+	updated, _ = root.Update(cmd())
+	return updated.(Model).main
+}
+
+func TestLatePasteCannotAttachToClearedDraft(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "picture.png")
+	if err := os.WriteFile(path, testPNGBytes(t), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fakePNGClipboard(t, []byte(path))
+	root, ag, id := routedMain(t)
+	m, cmd := root.main.pasteClipboard()
+	late := cmd()
+	m, _ = m.Update(keyPress(tea.KeyEscape, 0))
+	m, _ = m.Update(late)
+	if len(ag.PendingImages(id)) != 0 || m.clipNameMode {
+		t.Fatal("canceled paste attached to the next draft")
+	}
+}
+
 func TestPasteOversizedImagePath(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "private-name.png")
 	if err := os.WriteFile(path, testPNGBytes(t), 0o600); err != nil {
@@ -103,7 +130,7 @@ func TestPasteOversizedImagePath(t *testing.T) {
 	}
 	fakePNGClipboard(t, []byte(path))
 	root, ag, sessID := routedMain(t)
-	m, _ := root.main.pasteClipboard()
+	m := completePaste(t, root)
 	if !strings.Contains(m.notice, "5 MiB") || strings.Contains(m.notice, filepath.Base(path)) {
 		t.Fatalf("expected size limit without clipboard contents, got %q", m.notice)
 	}
@@ -117,8 +144,7 @@ func TestPasteClipboardBytesAskForName(t *testing.T) {
 	fakePNGClipboard(t, raw)
 	root, ag, sessID := routedMain(t)
 
-	updated, _ := root.Update(keyPress('v', tea.ModCtrl|tea.ModShift))
-	m := updated.(Model).main
+	m := completePaste(t, root)
 	if !m.clipNameMode {
 		t.Fatal("clipboard bytes must open the naming prompt, not attach silently")
 	}
@@ -139,9 +165,7 @@ func TestClipNameEnterAttachesWithChosenName(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("TMPDIR", tmp)
 	root, ag, sessID := routedMain(t)
-	m := root.main
-
-	m, _ = m.pasteClipboard()
+	m := completePaste(t, root)
 	m.clipName = "error-dialog"
 	m, _ = m.clipNameKey(tea.KeyPressMsg{Code: tea.KeyEnter})
 
@@ -164,9 +188,7 @@ func TestClipNameEnterAcceptsTimestampedDefault(t *testing.T) {
 	fakePNGClipboard(t, testPNGBytes(t))
 	t.Setenv("TMPDIR", t.TempDir())
 	root, ag, sessID := routedMain(t)
-	m := root.main
-
-	m, _ = m.pasteClipboard()
+	m := completePaste(t, root)
 	m, _ = m.clipNameKey(tea.KeyPressMsg{Code: tea.KeyEnter})
 
 	got := ag.PendingImages(sessID)
@@ -182,9 +204,7 @@ func TestClipNameEnterAcceptsTimestampedDefault(t *testing.T) {
 func TestClipNameEscDiscardsPaste(t *testing.T) {
 	fakePNGClipboard(t, testPNGBytes(t))
 	root, ag, sessID := routedMain(t)
-	m := root.main
-
-	m, _ = m.pasteClipboard()
+	m := completePaste(t, root)
 	m, _ = m.clipNameKey(tea.KeyPressMsg{Code: tea.KeyEscape})
 
 	if m.clipNameMode || m.clipBytes != nil {

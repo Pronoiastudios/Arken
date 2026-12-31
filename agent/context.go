@@ -238,6 +238,10 @@ func (a *Agent) buildRequest(sessID string) (chatRequest, error) {
 	if err != nil {
 		return chatRequest{}, err
 	}
+	return a.requestFromTranscript(sessID, tr)
+}
+
+func (a *Agent) requestFromTranscript(sessID string, tr *session.Transcript) (chatRequest, error) {
 	state, err := readSessionState(tr, a.cfg.DefaultModel)
 	if err != nil {
 		return chatRequest{}, err
@@ -375,6 +379,7 @@ func addContextImages(msg *chatMessage, paths []string, reason string) {
 		msg.Content += label
 		if data != "" {
 			msg.Images = append(msg.Images, data)
+			msg.imageTokens += estimateImageTokens(path)
 		}
 	}
 }

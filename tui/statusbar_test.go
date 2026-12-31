@@ -366,7 +366,7 @@ func TestLastTurnCostLifecycleAndRecovery(t *testing.T) {
 	m, _ = m.handleEvent(summary)
 	m, _ = m.handleEvent(summary)
 	m, _ = m.handleEvent(agent.Event{Kind: agent.EventResponseCost, TurnID: "first", Cost: &session.ResponseCost{EntryID: "first-response", GenerationID: "first"}})
-	if got := stripANSI(m.spendText()); got != "$0.02 (incomplete) · $0.02" {
+	if got := stripANSI(m.spendText()); got != "$0.02" {
 		t.Fatalf("live charges after history refresh: %q", got)
 	}
 	// The service can already have persisted the queued turn before the UI
@@ -398,7 +398,7 @@ func TestLastTurnCostLifecycleAndRecovery(t *testing.T) {
 	}
 	m, _ = m.handleEvent(agent.Event{Kind: agent.EventResponseCost, TurnID: "second", Cost: &session.ResponseCost{EntryID: "second-response", Amount: 0.10, Known: true}})
 	m, _ = m.handleEvent(summary)
-	if got := stripANSI(m.spendText()); got != "$0.10 · $0.65" {
+	if got := stripANSI(m.spendText()); got != "$0.65" {
 		t.Fatalf("queued turn double-counted or mixed with previous response: %q", got)
 	}
 	m, _ = m.handleEvent(agent.Event{Kind: agent.EventTurnDone, TurnID: "second"})
@@ -422,7 +422,7 @@ func TestOldMissingCostDoesNotMarkNewTurnIncomplete(t *testing.T) {
 	for _, e := range []session.Entry{
 		{ID: "unknown", Type: session.EntryProviderUsage, RawResponse: []byte(`{"partial":true}`)},
 		{ID: "new", Type: session.EntryMessage, Message: &session.MessagePayload{Role: "user", Text: "new"}},
-		{ID: "answer", Type: session.EntryProviderUsage, RawResponse: []byte(`{"usage":{"cost":0.10}}`)},
+		{ID: "answer", TurnID: "new", Type: session.EntryProviderUsage, RawResponse: []byte(`{"usage":{"cost":0.10}}`)},
 	} {
 		if err := m.store.Append(m.sessID, e); err != nil {
 			t.Fatal(err)
@@ -482,5 +482,25 @@ func TestQueueEditRejectsOverflowBeforeSave(t *testing.T) {
 	step(enter)
 	if got := m.svc.QueuedMessages(m.sessID); len(got) != 1 || got[0].Text != want {
 		t.Fatal("Enter saved part of a rejected paste")
+	}
+}
+
+func TestConcurrentMaintenanceOnlyAddsToSessionTotal(t *testing.T) {
+	m := footerFixture(t)
+	defer m.svc.Shutdown()
+	m, _ = m.handleEvent(agent.Event{Kind: agent.EventTurnStarted, TurnID: "turn"})
+	other, _ := session.NewStore(m.store.Dir)
+	for _, e := range []session.Entry{
+		{ID: "turn", TurnID: "turn", Type: session.EntryMessage, Message: &session.MessagePayload{Role: "user", Text: "question"}},
+		{ID: "response", ParentID: "turn", TurnID: "turn", Type: session.EntryMessage, Message: &session.MessagePayload{Role: "assistant", Text: "answer"}, RawResponse: []byte(`{"usage":{"cost":0.12}}`)},
+		{ID: "maintenance", ParentID: "response", Type: session.EntryCompaction, FirstKeptEntryID: "turn", RawResponse: []byte(`{"usage":{"cost":0.34}}`)},
+	} {
+		if err := other.AppendToBranch(m.sessID, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m, _ = m.handleEvent(agent.Event{Kind: agent.EventTurnDone, TurnID: "turn"})
+	if got := stripANSI(m.spendText()); got != "$0.12 · $0.46" {
+		t.Fatal(got)
 	}
 }

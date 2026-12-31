@@ -13,6 +13,7 @@ import (
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
 type modelDef struct {
@@ -23,7 +24,11 @@ type modelDef struct {
 	info    agent.ModelInfo
 }
 
+// Each picker load owns one request. A background refresh has no owner.
+type catalogRequest struct{ ag *agent.Agent }
+
 type catalogMsg struct {
+	request *catalogRequest
 	models  []agent.ModelInfo
 	recent  []string
 	skipped int
@@ -38,7 +43,7 @@ type modelPicker struct {
 	cur        int
 	preselect  string
 	filter     textinput.Model
-	loading    bool
+	loading    *catalogRequest
 	catalogErr string
 }
 
@@ -68,14 +73,25 @@ func (p *modelPicker) snapToPreselect() {
 	}
 }
 
-func (p modelPicker) loadCatalog() tea.Cmd {
+func (p *modelPicker) loadCatalog() tea.Cmd {
+	request := &catalogRequest{ag: p.ag}
+	p.loading = request
 	return func() tea.Msg {
-		msg := loadCatalog(p.ag)().(catalogMsg)
-		if p.ag != nil {
-			msg.recent, msg.skipped = p.ag.RecentModels()
+		msg := loadCatalog(request.ag)().(catalogMsg)
+		msg.request = request
+		if request.ag != nil {
+			msg.recent, msg.skipped = request.ag.RecentModels()
 		}
 		return msg
 	}
+}
+
+func (p *modelPicker) receiveCatalog(msg catalogMsg) {
+	if p.loading == nil || p.loading != msg.request {
+		return
+	}
+	p.loading = nil
+	p.applyCatalog(msg)
 }
 
 func loadCatalog(ag *agent.Agent) tea.Cmd {
@@ -117,7 +133,6 @@ func (p modelPicker) updateFilter(msg tea.Msg) (modelPicker, tea.Cmd) {
 }
 
 func (p *modelPicker) applyCatalog(msg catalogMsg) {
-	p.loading = false
 	p.catalogErr = ""
 	p.recent = msg.recent
 	p.mergeCatalog(msg.models)
@@ -127,10 +142,7 @@ func (p *modelPicker) applyCatalog(msg catalogMsg) {
 		} else if len(msg.models) > 0 {
 			p.catalogErr = "OpenRouter unavailable · showing cached models"
 		} else {
-			p.catalogErr = "OpenRouter unavailable · showing configured models"
-			if p.preselect != "" {
-				p.catalogErr = "OpenRouter unavailable · showing configured and current models"
-			}
+			p.catalogErr = "OpenRouter unavailable · showing known model IDs"
 		}
 	}
 	if msg.skipped > 0 {
@@ -237,33 +249,36 @@ func (p modelPicker) visibleModels() []modelDef {
 }
 
 func (p modelPicker) renderModelRows(width int, heights ...int) []string {
+	if width <= 0 {
+		width = 80
+	}
+	maxRow := max(1, width-4)
 	rows := []string{
 		popupHeader("Model"),
 		"",
-		p.filter.View(),
+		pickerFilterView(p.filter, maxRow),
 		"",
 	}
 	visible := p.visibleModels()
-	if p.loading {
+	if p.loading != nil {
 		// Configured models are only the offline fallback. Do not flash a
 		// possibly retired default while provider availability is unresolved.
 		visible = nil
-	}
-	if p.loading {
 		rows = append(rows, amber.Render("loading OpenRouter models…"))
 	}
-	if p.catalogErr != "" {
-		rows = append(rows, amber.Render(p.catalogErr))
+	warning := ansi.Wrap(p.catalogErr, maxRow, "")
+	if warning != "" {
+		rows = append(rows, amber.Render(warning))
 	}
-	if len(visible) == 0 && !p.loading {
+	if len(visible) == 0 && p.loading == nil {
 		rows = append(rows, dim.Render("no models match"))
 	}
-	height, chrome := 0, 9
+	height, chrome := 0, filteredPickerFixedRows
 	if len(heights) > 0 {
 		height = heights[0]
 	}
-	if p.catalogErr != "" {
-		chrome += lipgloss.Height(p.catalogErr)
+	if warning != "" {
+		chrome += lipgloss.Height(warning)
 	}
 	start, end := modelWindow(p.cur, len(visible), pickerRowLimit(height, chrome, 10))
 	providerHints := modelProviderHints(p.lists)
@@ -274,20 +289,24 @@ func (p modelPicker) renderModelRows(width int, heights ...int) []string {
 		d := visible[i]
 		mark := "  "
 		extra := ""
-		if providerHints[d.name] || modelLabelIsGeneric(d) {
-			extra = "  " + dim.Render(modelProvider(d.name))
-		}
 		if modelNeedsFreeLabel(d) {
 			extra += "  " + dim.Render("free")
 		}
 		if d.trusted {
 			extra += "  " + identityPink.Render("trusted")
 		}
-		maxRow := width - 4
-		if maxRow <= 0 {
-			maxRow = 76
+		room := maxRow - lipgloss.Width(mark) - lipgloss.Width(extra)
+		name := footerLabel(modelLabel(d))
+		if providerHints[d.name] || modelLabelIsGeneric(d) {
+			// Share the remaining space between the name and its provider.
+			// Keep the free and trusted indicators intact.
+			available := room - 2
+			reserve := min(12, lipgloss.Width(name), available/2)
+			provider := visibleTail(footerLabel(modelProvider(d.name)), available-reserve)
+			extra = "  " + dim.Render(provider) + extra
+			room = available - lipgloss.Width(provider)
 		}
-		labelText := clipModelID(modelLabel(d), max(12, maxRow-lipgloss.Width(mark)-lipgloss.Width(extra)))
+		labelText := clipModelID(name, max(1, room))
 		label := labelText
 		if i == p.cur {
 			mark = "› "
@@ -302,11 +321,7 @@ func (p modelPicker) renderModelRows(width int, heights ...int) []string {
 }
 
 func modelPickerStatus(width int) string {
-	status := "type to search · ↑↓ choose · enter confirm · esc back"
-	if width > 0 && lipgloss.Width(status) > width {
-		return "type search · ↑↓ choose · enter · esc back"
-	}
-	return status
+	return pickerStatus(width, "type to search · ↑↓ choose · enter confirm · esc back")
 }
 
 func modelDisplayName(id string) string {

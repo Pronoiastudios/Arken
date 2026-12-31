@@ -126,17 +126,24 @@ func TestTUIAuditPickersFitShortTerminal(t *testing.T) {
 	n := newflow{scr: newfold, fb: testFolderBrowser("/work", "/work", nil), modelPicker: newModelPicker(testConfig(), nil, "")}
 	r := newResumePicker(root.store, screenMain)
 	r.items = nil
+	var models []agent.ModelInfo
 	for i := 0; i < 30; i++ {
 		n.fb.folders = append(n.fb.folders, fmt.Sprintf("folder%02d", i))
 		r.items = append(r.items, session.SessionMeta{ID: fmt.Sprintf("session%02d", i), Title: fmt.Sprintf("Session %02d", i)})
-		n.lists = append(n.lists, modelDef{name: fmt.Sprintf("test/model%02d", i)})
+		models = append(models, agent.ModelInfo{ID: fmt.Sprintf("test/model%02d", i)})
 	}
-	n, _ = n.Update(tea.WindowSizeMsg{Width: 55, Height: 18})
-	r, _ = r.Update(tea.WindowSizeMsg{Width: 55, Height: 18})
+	// An unreadable session adds a warning above the model list.
+	n.applyCatalog(catalogMsg{models: models, skipped: 1})
 	n.fb.cursor, n.cur, r.cursor = 15, 15, 15
-	for name, view := range map[string]string{"folder": n.View(), "resume": r.View(), "model": n.renderModel()} {
-		if lipgloss.Height(view) > 18 || lipgloss.Width(view) > 55 {
-			t.Errorf("%s overflows 55x18: %dx%d", name, lipgloss.Width(view), lipgloss.Height(view))
+	for _, width := range []int{55, 40} {
+		size := tea.WindowSizeMsg{Width: width, Height: 18}
+		n, _ = n.Update(size)
+		r, _ = r.Update(size)
+		for name, content := range map[string]string{"folder": n.View(), "resume": r.View(), "model": n.renderModel()} {
+			view := ansi.Strip(placePopup(width, size.Height, content))
+			if lipgloss.Height(view) > size.Height || lipgloss.Width(view) > width || !strings.Contains(view, "╭") || !strings.Contains(view, "› ") {
+				t.Errorf("%s lost its frame or selection at %dx18:\n%s", name, width, view)
+			}
 		}
 	}
 }

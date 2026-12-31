@@ -18,7 +18,7 @@ import (
 func enableTestVision(t *testing.T, a *Agent) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "models.json")
-	if err := writeModelCatalog(path, []ModelInfo{{ID: "test/model", ContextLength: 200000, InputModalities: []string{"text", "image"}}, {ID: "test/text", ContextLength: 200000, InputModalities: []string{"text"}}}); err != nil {
+	if err := a.writeModelCatalog(path, []ModelInfo{{ID: "test/model", ContextLength: 200000, InputModalities: []string{"text", "image"}}, {ID: "test/text", ContextLength: 200000, InputModalities: []string{"text"}}}); err != nil {
 		t.Fatal(err)
 	}
 	a.SetModelsCachePath(path)

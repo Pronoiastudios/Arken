@@ -159,6 +159,8 @@ def expect(text):
 
 def resize(width, height):
     screen.resize(lines=height, columns=width)
+    # pyte keeps old tab stops, so a tab can jump beyond the right edge.
+    screen.tabstops = set(range(8, width, 8))
     screen.cursor.x = min(screen.cursor.x, width - 1)
     screen.cursor.y = min(screen.cursor.y, height - 1)
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", height, width, 0, 0))

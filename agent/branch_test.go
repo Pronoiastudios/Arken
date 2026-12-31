@@ -429,3 +429,30 @@ func TestBranchToCurrentLeafIsNoOp(t *testing.T) {
 		t.Fatalf("current-leaf no-op moved tip to %q", after.TipID())
 	}
 }
+
+func TestCurrentReplyBehindSettingsStaysOnBranch(t *testing.T) {
+	a, st, _ := testAgent(t, fakeOpenRouter(t, 500, "unexpected summary"))
+	meta, _ := st.Create("", "settings")
+	for _, e := range []session.Entry{
+		{Type: session.EntryMessage, ID: "q", Message: userMsg("hello")},
+		{Type: session.EntryMessage, ID: "reply", ParentID: "q", Message: &session.MessagePayload{Role: "assistant", Text: "answer"}},
+	} {
+		if err := st.AppendToBranch(meta.ID, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := a.InitFreshResearch(meta.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.LabelCurrent(meta.ID, "keep"); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := st.Load(meta.ID)
+	if _, err := a.BranchTo(context.Background(), meta.ID, "reply", true); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := st.Load(meta.ID)
+	if before.TipID() != after.TipID() || len(before.Entries) != len(after.Entries) || !a.ResearchMode() {
+		t.Fatal("dropped answer or settings")
+	}
+}

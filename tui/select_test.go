@@ -175,6 +175,8 @@ func TestPressReleaseOnProseSelectsNothing(t *testing.T) {
 
 func TestPressReleaseOnArrowStillFolds(t *testing.T) {
 	m, _, _ := routedMain(t)
+	m.main.streaming = true
+	m.main.follow = true
 	m.main.showReason = true
 	m.main.items = []item{
 		{kind: kindReason, text: "thought here", open: true},
@@ -189,6 +191,9 @@ func TestPressReleaseOnArrowStillFolds(t *testing.T) {
 	}
 	if m.main.selActive {
 		t.Fatal("arrow click left a selection active")
+	}
+	if !m.main.follow {
+		t.Fatal("folding at the live edge paused follow")
 	}
 }
 

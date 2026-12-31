@@ -63,7 +63,7 @@ func (m mainScreen) confirmModelSwitch() (mainScreen, tea.Cmd) {
 		return m, nil
 	}
 	visible := m.mp.visibleModels()
-	if m.mp.loading || len(visible) == 0 || m.mp.cur < 0 || m.mp.cur >= len(visible) {
+	if m.mp.loading != nil || len(visible) == 0 || m.mp.cur < 0 || m.mp.cur >= len(visible) {
 		return m, nil
 	}
 	selected := visible[m.mp.cur].name
@@ -109,15 +109,9 @@ func (m mainScreen) confirmModelSwitch() (mainScreen, tea.Cmd) {
 }
 
 func (m mainScreen) renderModelPopup() string {
-	w := m.width - 8
-	if w > 72 {
-		w = 72
-	}
-	if w < 20 {
-		w = 20
-	}
+	w := min(m.width, 72)
 	rows := m.mp.renderModelRows(w, m.height)
-	rows = append(rows, "", renderHint(modelPickerStatus(w), "↑↓", "enter", "esc"))
+	rows = append(rows, "", renderHint(modelPickerStatus(w-4), "↑↓", "enter", "esc"))
 	return lipglossJoinVertical(rows...)
 }
 

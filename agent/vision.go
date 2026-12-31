@@ -134,66 +134,91 @@ func (a *Agent) snapshotImage(sessID, src string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return a.storeSnapshot(sessID, src, data)
+}
+
+func (a *Agent) storeSnapshot(sessID, src string, data []byte) (string, error) {
 	dir := filepath.Join(a.store.Dir, sessID+".attachments")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", fmt.Errorf("could not create attachments directory: %w", err)
 	}
-	dst := filepath.Join(dir, fmt.Sprintf("%s-%s", session.NewID(), filepath.Base(src)))
+	name := filepath.Base(src)
+	id := session.NewID()
+	dst := filepath.Join(dir, id+"-"+name)
+	// Preserve the full caption even when prefixing the basename would
+	// exceed the filesystem's 255-byte component limit.
+	if len(id)+1+len(name) > 255 {
+		subdir := filepath.Join(dir, id)
+		if err := os.Mkdir(subdir, 0o700); err != nil {
+			return "", fmt.Errorf("could not create image directory: %w", err)
+		}
+		dst = filepath.Join(subdir, name)
+	}
 	if err := os.WriteFile(dst, data, 0o600); err != nil {
+		a.discardSnapshots(sessID, []string{dst})
 		return "", fmt.Errorf("could not store image into session attachments: %w", err)
 	}
 	return dst, nil
 }
 
-// preparePendingImages makes the next message's attachments independent of
-// their original files before Service accepts or queues the message. A failed
-// bundle is atomic: copies made for it are removed, the bad source is dropped,
-// and still-valid sources remain pending for the user's next attempt.
-func (a *Agent) preparePendingImages(sessID string) ([]string, error) {
-	originals := a.takePendingImages(sessID)
-	if len(originals) == 0 {
-		return nil, nil
-	}
+// Until the queue or a saved user entry owns the snapshots, the draft
+// still owns its originals, including temporary files from the clipboard.
+type preparedImages struct {
+	originals []pendingImage
+	snapshots []string
+}
 
-	var snapshots []string
-	var retry []pendingImage
+func (p preparedImages) accepted() {
+	for _, image := range p.originals {
+		image.discard()
+	}
+}
+
+func (a *Agent) restoreImages(sessID string, p preparedImages) {
+	if len(p.originals) == 0 {
+		return
+	}
+	a.pendingMu.Lock()
+	a.pending[sessID] = append(p.originals, a.pending[sessID]...)
+	a.pendingMu.Unlock()
+}
+
+func (a *Agent) preparePendingImages(sessID string) (preparedImages, error) {
+	var p preparedImages
 	var failures []error
-	for _, src := range originals {
-		if err := checkImage(src.path); err != nil {
+	for _, src := range a.takePendingImages(sessID) {
+		data, err := readImage(src.path)
+		if err != nil {
 			src.discard()
 			failures = append(failures, err)
 			continue
 		}
-		retry = append(retry, src)
-		snapshot, err := a.snapshotImage(sessID, src.path)
+		p.originals = append(p.originals, src)
+		snapshot, err := a.storeSnapshot(sessID, src.path, data)
 		if err != nil {
 			failures = append(failures, err)
 			continue
 		}
-		snapshots = append(snapshots, snapshot)
+		p.snapshots = append(p.snapshots, snapshot)
 	}
-	if len(failures) == 0 {
-		for _, image := range originals {
-			image.discard()
-		}
-		return snapshots, nil
+	if len(failures) > 0 {
+		a.discardSnapshots(sessID, p.snapshots)
+		a.restoreImages(sessID, p)
+		return preparedImages{}, errors.Join(failures...)
 	}
-
-	a.discardSnapshots(sessID, snapshots)
-	if len(retry) > 0 {
-		a.pendingMu.Lock()
-		a.pending[sessID] = append(retry, a.pending[sessID]...)
-		a.pendingMu.Unlock()
-	}
-	return nil, errors.Join(failures...)
+	return p, nil
 }
 
 func (a *Agent) discardSnapshots(sessID string, paths []string) {
 	dir := filepath.Clean(filepath.Join(a.store.Dir, sessID+".attachments"))
 	for _, path := range paths {
 		path = filepath.Clean(path)
-		if filepath.Dir(path) == dir {
+		parent := filepath.Dir(path)
+		if parent == dir {
 			_ = os.Remove(path)
+		} else if filepath.Dir(parent) == dir && isSnapshotID(filepath.Base(parent)) {
+			_ = os.Remove(path)
+			_ = os.Remove(parent)
 		}
 	}
 	// Remove only an empty directory. Other messages may already own files in it.
@@ -248,27 +273,24 @@ func firstChunk(data []byte) []byte {
 	return data
 }
 
-// originalImageName recovers the user-visible filename for wire captions.
-// Snapshots are stored as <hex-id>-<original> inside a .attachments directory;
-// replay only sees the snapshot path, so strip that prefix. Ordinary paths
-// keep their base name.
+func isSnapshotID(id string) bool {
+	if len(id) != 32 {
+		return false
+	}
+	for _, c := range id {
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
+// Long names already have the ID in a separate directory. Strip a
+// filename prefix only for snapshots directly in the attachments directory.
 func originalImageName(path string) string {
 	base := filepath.Base(path)
-	if !strings.HasSuffix(filepath.Dir(path), ".attachments") {
-		return base
-	}
-	if len(base) > 33 && base[32] == '-' {
-		prefix := base[:32]
-		isHex := true
-		for _, c := range prefix {
-			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
-				isHex = false
-				break
-			}
-		}
-		if isHex && base[33:] != "" {
-			return base[33:]
-		}
+	if strings.HasSuffix(filepath.Dir(path), ".attachments") && len(base) > 33 && base[32] == '-' && isSnapshotID(base[:32]) {
+		return base[33:]
 	}
 	return base
 }

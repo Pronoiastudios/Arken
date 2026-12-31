@@ -113,12 +113,14 @@ func mergeSourceResult(dst *searxResult, src searxResult) {
 	}
 }
 
+const maxSourceURLBytes = 8192
+
 // Return a usable address without changing its path/query or following it.
 // Relative metadata links are resolved against the source page, not the host
 // running Arken. Every later fetch still passes through permission and IP rules.
 func sourceURL(raw string, base *url.URL) string {
 	raw = strings.TrimSpace(raw)
-	if raw == "" || len(raw) > 8192 || strings.ContainsAny(raw, "\r\n\t\x00") {
+	if raw == "" || len(raw) > maxSourceURLBytes || strings.ContainsAny(raw, "\r\n\t\x00") {
 		return ""
 	}
 	u, err := url.Parse(raw)
@@ -131,7 +133,12 @@ func sourceURL(raw string, base *url.URL) string {
 	if (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil {
 		return ""
 	}
-	return u.String()
+	// Resolving a relative address or escaping its path can expand it.
+	resolved := u.String()
+	if len(resolved) > maxSourceURLBytes {
+		return ""
+	}
+	return resolved
 }
 
 var doiPattern = regexp.MustCompile(`(?i)^10\.[0-9]{4,9}/[^\s]+$`)
@@ -288,7 +295,7 @@ func readPageMetadata(root *nethtml.Node) pageMetadata {
 	return m
 }
 
-func (m pageMetadata) format(base *url.URL) string {
+func (m pageMetadata) fields(base *url.URL) []string {
 	var b strings.Builder
 	if title := snippetText(m.Title); title != "" {
 		fmt.Fprintf(&b, "\n   Title: %s", title)
@@ -303,7 +310,7 @@ func (m pageMetadata) format(base *url.URL) string {
 		}
 	}
 	if b.Len() == 0 {
-		return ""
+		return nil
 	}
-	return "\n\nPage metadata (supplied by the site):" + b.String()
+	return strings.Split(strings.TrimPrefix(b.String(), "\n"), "\n")
 }

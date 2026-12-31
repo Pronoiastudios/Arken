@@ -84,18 +84,15 @@ func (m *mainScreen) finishTurnCost(turnID string, unsaved bool) {
 		m.lastTurnUnsaved = true
 		return
 	}
-	m.lastTurnEntries = make(map[string]bool)
+	// Response events identify intermediate retries and automatic summaries
+	// even when the stored entry has no turn ID. Manual work in another
+	// window never produced an event for this turn.
+	if turnID != m.turnID || m.lastTurnEntries == nil {
+		m.lastTurnEntries = make(map[string]bool)
+	}
 	m.lastTurnUnsaved = unsaved
-	inside := false
 	for _, e := range tr.Entries {
-		if e.ID == turnID {
-			inside = true
-		} else if inside && e.Type == session.EntryMessage && e.Message != nil && e.Message.Role == "user" && e.TurnID != turnID {
-			break
-		}
-		// Intermediate retries and automatic summaries also belong to the
-		// turn, even when older writers did not stamp their TurnID.
-		if inside && len(e.RawResponse) > 0 && !(e.Type == session.EntryProviderUsage && e.TargetID != "") {
+		if e.TurnID == turnID && len(e.RawResponse) > 0 && !(e.Type == session.EntryProviderUsage && e.TargetID != "") {
 			m.lastTurnEntries[e.ID] = true
 		}
 	}

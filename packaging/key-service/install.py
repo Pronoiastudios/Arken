@@ -1,19 +1,18 @@
 #!/usr/bin/python3 -I
 """Install or rotate Arken's system credential service on Linux."""
 import argparse
-import getpass
 import os
 from pathlib import Path
 import pwd
 import shutil
 import subprocess
 import tempfile
-import warnings
 
 HERE = Path(__file__).resolve().parent
 SECRET = Path("/etc/arken-key/openrouter-key")
 UNIT_DIR = Path("/etc/systemd/system")
 BINARY = Path("/usr/local/libexec/arken-key-service")
+ROTATOR = Path("/usr/local/libexec/arken-key-rotate")
 SOCKET = Path("/run/arken-key/provider.sock")
 
 
@@ -34,12 +33,9 @@ def replace_file(path, source, mode):
         temp.unlink(missing_ok=True)
 
 
-def save_key():
-    warnings.simplefilter("error", getpass.GetPassWarning)
-    key = getpass.getpass("OpenRouter key (hidden): ")
-    if not key or not key.isascii() or not key.isprintable() or any(c.isspace() for c in key):
-        raise SystemExit("Key must contain printable characters without spaces.")
-    replace_file(SECRET, key.encode(), 0o600)
+def install_rotator():
+    ROTATOR.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+    replace_file(ROTATOR, (HERE / "rotate.py").read_bytes(), 0o755)
 
 
 def systemctl(*args):
@@ -55,15 +51,19 @@ def socket_owner():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--rotate", action="store_true")
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--rotate", action="store_true")
+    action.add_argument("--install-rotator", action="store_true",
+                        help="add the :key helper without changing the key or restarting the service")
     args = parser.parse_args()
     if os.getuid() != 0:
         parser.error("run with sudo from the desktop account that will use Arken")
-    if args.rotate:
+    if args.rotate or args.install_rotator:
         if not SECRET.is_file():
-            parser.error("install the service before rotating its key")
-        save_key()
-        systemctl("try-restart", "arken-key.service")
+            parser.error("install the credential service first")
+        install_rotator()
+        if args.rotate:
+            os.execv(ROTATOR, [str(ROTATOR)])
         return
     uid = int(os.environ.get("SUDO_UID", "0"))
     if uid <= 0:
@@ -74,9 +74,11 @@ def main():
     service = (HERE / "arken-key.service").read_bytes()
     with binary.open("rb") as src:
         SECRET.parent.mkdir(mode=0o700, exist_ok=True)
+        install_rotator()
         if not SECRET.exists():
-            save_key()
-        BINARY.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+            result = subprocess.run([ROTATOR, "--initial"])
+            if result.returncode:
+                raise SystemExit(result.returncode)
         replace_file(BINARY, src, 0o755)
     replace_file(UNIT_DIR / "arken-key.service", service, 0o644)
     replace_file(UNIT_DIR / "arken-key.socket", socket, 0o644)

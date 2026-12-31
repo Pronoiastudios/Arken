@@ -228,3 +228,22 @@ func mustContextEntries(t *testing.T, st *session.Store, id string) []session.En
 	}
 	return ents
 }
+
+func TestCompletedAnswerSurvivesLateCancellation(t *testing.T) {
+	a, st, _ := testAgent(t, fakeOpenRouter(t, 200, textSSE("complete")))
+	meta, _ := st.Create("", "late cancel")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a.SetEventHandler(func(e Event) {
+		if e.Kind == EventResponseCost {
+			cancel()
+		}
+	})
+	if err := a.RunTurn(ctx, meta.ID, "hello"); err != nil {
+		t.Fatal(err)
+	}
+	tr, _ := st.Load(meta.ID)
+	if ctx.Err() == nil || len(tr.Entries) != 2 || tr.Entries[1].Message.Text != "complete" || len(BranchCancellations(tr)) != 0 {
+		t.Fatal("late cancel marked saved reply as interrupted")
+	}
+}

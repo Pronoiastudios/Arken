@@ -17,7 +17,7 @@ import (
 )
 
 func TestContextRecoveryRetriesOnceWithoutDuplicatingWork(t *testing.T) {
-	for _, mode := range []string{"model-switch", "tool-result", "rejected-again", "sse-accounting", "code-only"} {
+	for _, mode := range []string{"model-switch", "tool-result", "rejected-again", "tool-after-recovery", "sse-accounting", "code-only"} {
 		t.Run(mode, func(t *testing.T) {
 			var ordinary []chatRequest
 			summaries, executions := 0, 0
@@ -31,7 +31,7 @@ func TestContextRecoveryRetriesOnceWithoutDuplicatingWork(t *testing.T) {
 				}
 				ordinary = append(ordinary, req)
 				n := len(ordinary)
-				if mode == "tool-result" && n == 1 {
+				if (mode == "tool-result" && n == 1) || (mode == "tool-after-recovery" && n == 2) {
 					fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"once\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
 					return
 				}
@@ -39,7 +39,7 @@ func TestContextRecoveryRetriesOnceWithoutDuplicatingWork(t *testing.T) {
 				if mode == "tool-result" {
 					rejectAt = 2
 				}
-				if n == rejectAt || mode == "rejected-again" {
+				if n == rejectAt || mode == "rejected-again" || (mode == "tool-after-recovery" && n == 3) {
 					if mode == "sse-accounting" {
 						fmt.Fprint(w, "data: {\"error\":{\"message\":\"input rejected\",\"metadata\":{\"error_type\":\"context_length_exceeded\"}},\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":0,\"cost\":0.001}}\n\n")
 					} else if mode == "code-only" {
@@ -58,6 +58,9 @@ func TestContextRecoveryRetriesOnceWithoutDuplicatingWork(t *testing.T) {
 			a.reg = tools.NewRegistry()
 			_ = a.reg.Register(tools.Tool{Name: "read", Parameters: json.RawMessage(`{"type":"object"}`), Run: func(context.Context, json.RawMessage) (string, error) {
 				executions++
+				if mode == "tool-after-recovery" {
+					return strings.Repeat("data", 20000), nil
+				}
 				return "original tool result", nil
 			}})
 			tr := seedHistory(t, st, 4)
@@ -83,7 +86,13 @@ func TestContextRecoveryRetriesOnceWithoutDuplicatingWork(t *testing.T) {
 			if !reflect.DeepEqual(statuses, wantStatuses) {
 				t.Fatalf("context recovery states = %q", statuses)
 			}
-			if mode == "rejected-again" {
+			if mode == "tool-after-recovery" {
+				var tokens int
+				_, estimate, _ := strings.Cut(fmt.Sprint(err), "estimated at about ")
+				if _, scanErr := fmt.Sscan(estimate, &tokens); scanErr != nil || tokens < 20000 || executions != 1 {
+					t.Fatalf("rejection omitted the tool result after recovery: %v", err)
+				}
+			} else if mode == "rejected-again" {
 				var limit *contextLimitError
 				if !errors.As(err, &limit) {
 					t.Fatalf("lost rejection: %v", err)
@@ -92,7 +101,7 @@ func TestContextRecoveryRetriesOnceWithoutDuplicatingWork(t *testing.T) {
 				t.Fatal(err)
 			}
 			want := 2
-			if mode == "tool-result" {
+			if mode == "tool-result" || mode == "tool-after-recovery" {
 				want = 3
 			}
 			if len(ordinary) != want || summaries != 1 {
@@ -242,6 +251,9 @@ func TestContextRecoveryRejectsUnsafeRetries(t *testing.T) {
 			}
 			err := a.RunTurn(context.Background(), tr.Header.ID, prompt)
 			wantCalls := 1
+			if mode == "active-turn-too-large" {
+				wantCalls = 0
+			}
 			if mode == "rate-limit" || mode == "typed-rate-code" {
 				wantCalls = 3
 			}
@@ -312,5 +324,33 @@ func TestCacheEvidenceDistinguishesUnknownFromZero(t *testing.T) {
 		if got.CacheReadKnown != want {
 			t.Fatalf("%s: %+v", body, got)
 		}
+	}
+}
+
+func TestControlHeavyHistoryAndGenericRejection(t *testing.T) {
+	for _, n := range []int{100, 5800, 9000} {
+		t.Run(fmt.Sprint(n), func(t *testing.T) {
+			requests := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests++
+				w.WriteHeader(400)
+				fmt.Fprint(w, `{"error":{"message":"Provider returned error"}}`)
+			}))
+			defer srv.Close()
+			a, st, _ := testAgent(t, srv)
+			a.reg = tools.NewRegistry()
+			seedContextWindow(a, "test/model", 10000)
+			meta, _ := st.Create("", "sizing")
+			if err := st.AppendToBranch(meta.ID, assistantEntryWithCall("a", "c", "read")); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.AppendToBranch(meta.ID, session.Entry{ID: "result", ParentID: "a", Type: session.EntryMessage, Message: &session.MessagePayload{Role: "toolResult", ToolCallID: "c", Text: strings.Repeat("\x00", n)}}); err != nil {
+				t.Fatal(err)
+			}
+			err := a.RunTurn(context.Background(), meta.ID, "continue")
+			if err == nil || (n == 9000 && requests != 0) || (n < 9000 && requests != 1) || strings.Contains(err.Error(), "branch before") != (n > 100) {
+				t.Fatalf("calls=%d, err=%v", requests, err)
+			}
+		})
 	}
 }

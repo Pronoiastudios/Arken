@@ -201,3 +201,14 @@ func configureBashFloor(t *testing.T) {
 		protectedState.mu.Unlock()
 	})
 }
+
+func TestBinaryShellOutputIsNotReplayed(t *testing.T) {
+	for _, input := range []string{"header\n\x7fELF\x00", strings.Repeat("\xff", 1024), strings.Repeat("\x01", bashOutputLimit+1)} {
+		var buf boundedCombinedBuffer
+		buf.Write([]byte(input))
+		out, err := bashResult(context.Background(), context.Background(), 0, &buf, nil)
+		if err != nil || len(out) > 256 || !strings.Contains(out, "binary") || !strings.HasSuffix(out, "[bash exit=0 truncated=true]") {
+			t.Fatalf("binary output sent or missing status: %d bytes, %v", len(out), err)
+		}
+	}
+}

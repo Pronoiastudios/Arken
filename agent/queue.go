@@ -17,13 +17,25 @@ type QueuedMessage struct {
 	ImageCount     int
 	Steering       bool
 	SubmittedModel string
+	SubmittedView  string
 	Held           bool
 }
 
 func (msg queuedMsg) snapshot() QueuedMessage {
 	return QueuedMessage{
 		ID: msg.id, Text: msg.text, ImageCount: len(msg.images),
-		Steering: msg.steeringTurn != "", SubmittedModel: msg.displayedModel, Held: msg.held,
+		Steering: msg.steeringTurn != "", SubmittedModel: msg.displayedModel, SubmittedView: msg.viewID, Held: msg.held,
+	}
+}
+
+// The interactive screen supplies its model and conversation revision
+// together. Headless callers can omit either check.
+func (msg *queuedMsg) setDestination(displayed []string) {
+	if len(displayed) > 0 {
+		msg.displayedModel = displayed[0]
+	}
+	if len(displayed) > 1 {
+		msg.viewID = displayed[1]
 	}
 }
 
@@ -71,7 +83,7 @@ func (s *Service) BeginQueuedEdit(sessID, id string) (QueuedMessage, error) {
 // FinishQueuedEdit preserves the attachments and queue position. Saving
 // explicitly retries a refused prompt under the displayed model. A nil edit
 // abandons changes and leaves any preflight hold in place.
-func (s *Service) FinishQueuedEdit(sessID, id string, text *string, displayedModel ...string) error {
+func (s *Service) FinishQueuedEdit(sessID, id string, text *string, displayed ...string) error {
 	s.mu.Lock()
 	if s.stopping {
 		s.mu.Unlock()
@@ -93,9 +105,7 @@ func (s *Service) FinishQueuedEdit(sessID, id string, text *string, displayedMod
 			}
 			msg.text = *text
 			msg.held = false
-			if len(displayedModel) > 0 {
-				msg.displayedModel = displayedModel[0]
-			}
+			msg.setDestination(displayed)
 		}
 		msg.editing = false
 		s.mu.Unlock()
@@ -200,6 +210,9 @@ func (s *Service) ToggleQueuedSteering(sessID, id string) error {
 	if msg.held || (msg.displayedModel != "" && s.runningModel == "") {
 		return errors.New("steering needs a verified active model")
 	}
+	if msg.viewID != "" && msg.viewID != s.runningView {
+		return errors.New("conversation changed · review the queue before steering")
+	}
 	if err := msg.checkModel(s.runningModel); err != nil {
 		return fmt.Errorf("%w · edit the queued message to retry", err)
 	}
@@ -218,7 +231,7 @@ func (s *Service) injectQueued(ctx context.Context, sessID, turnID, parent strin
 	}
 	// An edit can change the submitted model after steering was armed.
 	// Leave mismatches in order for normal preflight when the turn ends.
-	if q[0].held || q[0].checkModel(s.runningModel) != nil {
+	if q[0].held || (q[0].viewID != "" && q[0].viewID != s.runningView) || q[0].checkModel(s.runningModel) != nil {
 		q[0].steeringTurn = ""
 		s.mu.Unlock()
 		return parent, nil
@@ -234,7 +247,12 @@ func (s *Service) injectQueued(ctx context.Context, sessID, turnID, parent strin
 		s.dropQueuedLocked(sessID, 0)
 	} else {
 		s.queues[sessID][0].injecting = false
-		s.blocked[sessID] = err
+		s.queues[sessID][0].held = true
+		if errors.Is(err, ErrUnsaved) {
+			s.blocked[sessID] = err
+		} else {
+			err = fmt.Errorf("%w · steering prompt held in :queue · edit or drop it", err)
+		}
 	}
 	s.mu.Unlock()
 	if err != nil {

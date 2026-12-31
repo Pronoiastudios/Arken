@@ -269,6 +269,19 @@ func anchorText(n *nethtml.Node) string {
 	return strings.Join(strings.Fields(sb.String()), " ")
 }
 
+func pageBaseURL(page *url.URL, href string) *url.URL {
+	resolved := sourceURL(href, page)
+	if resolved == "" {
+		return nil
+	}
+	base, err := url.Parse(resolved)
+	if err != nil {
+		return nil
+	}
+	base.Fragment, base.RawFragment = "", ""
+	return base
+}
+
 func extractLinks(baseURL *url.URL, body []byte, baseRef *url.URL) []string {
 	root, err := nethtml.Parse(bytes.NewReader(body))
 	if err != nil {
@@ -287,12 +300,8 @@ func extractLinks(baseURL *url.URL, body []byte, baseRef *url.URL) []string {
 			}
 			for _, a := range n.Attr {
 				if strings.EqualFold(a.Key, "href") {
-					if ref, perr := url.Parse(strings.TrimSpace(a.Val)); perr == nil {
-						abs := base.ResolveReference(ref)
-						if abs.Scheme == "http" || abs.Scheme == "https" {
-							base = *abs
-							base.Fragment = ""
-						}
+					if resolved := pageBaseURL(baseURL, a.Val); resolved != nil {
+						base = *resolved
 					}
 				}
 			}
@@ -322,22 +331,20 @@ func extractLinks(baseURL *url.URL, body []byte, baseRef *url.URL) []string {
 		if len(*dst) >= maxFetchedLinks {
 			return
 		}
-		if ref, perr := url.Parse(href); perr == nil {
-			abs := base.ResolveReference(ref)
-			abs.Fragment = ""
-			if (abs.Scheme == "http" || abs.Scheme == "https") && abs.User == nil && !seen[abs.String()] {
-				seen[abs.String()] = true
-				text := anchorText(n)
-				if r := []rune(text); len(r) > linkTextMaxRunes {
-					text = string(r[:linkTextMaxRunes]) + "..."
-				}
-				if text == "" {
-					*dst = append(*dst, abs.String())
-				} else {
-					*dst = append(*dst, text+" — "+abs.String())
-				}
-			}
+		href, _, _ = strings.Cut(href, "#")
+		link := sourceURL(href, &base)
+		if link == "" || seen[link] {
+			return
 		}
+		seen[link] = true
+		text := anchorText(n)
+		if r := []rune(text); len(r) > linkTextMaxRunes {
+			text = string(r[:linkTextMaxRunes]) + "..."
+		}
+		if text != "" {
+			link = text + " — " + link
+		}
+		*dst = append(*dst, link)
 	}
 	// Content links first: header/footer leftovers (kept deliberately for
 	// bylines and dates) go last so nav boilerplate can't fill the cap

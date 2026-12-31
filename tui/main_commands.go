@@ -153,7 +153,9 @@ func (m mainScreen) runVerb(value string) (mainScreen, tea.Cmd) {
 }
 
 func (m mainScreen) send(val string) (mainScreen, tea.Cmd) {
-	queued := m.svc.IsAnyBusy()
+	// A settled worker may still have its terminal event in transit.
+	// Keep that turn's identity until the reader delivers it.
+	queued := m.streaming || m.reader != nil || m.svc.IsAnyBusy() || m.svc.NeedsEventPump(m.sessID)
 	// An image-only opener has no title. Naming must never wait on the
 	// session lock held by an active turn: queue acceptance keeps the UI live.
 	if m.title == "" && !queued && strings.TrimSpace(val) != "" {
@@ -166,7 +168,7 @@ func (m mainScreen) send(val string) (mainScreen, tea.Cmd) {
 	}
 	imageCount := len(m.svc.A.PendingImages(m.sessID))
 	m.clearNotice()
-	if err := m.svc.Send(m.sessID, val, m.model); err != nil {
+	if err := m.svc.Send(m.sessID, val, m.model, m.viewID); err != nil {
 		m.pending = pendingFrom(m.svc.A, m.sessID, false)
 		m.setNotice(err.Error())
 		return m, nil
@@ -184,7 +186,6 @@ func (m mainScreen) send(val string) (mainScreen, tea.Cmd) {
 		}
 		return m, nil
 	}
-	m.clearTurnCost()
 	m.localUser = val
 	m.localUserImages = imageCount
 	m.turnID = active

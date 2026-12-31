@@ -69,7 +69,7 @@ type WebsearchTool struct {
 	// Cache content is shared, but references belong to a session and a
 	// particular search presentation. Old IDs can expire, never change URL.
 	refMu    sync.Mutex
-	lastRefs map[string]map[string]string
+	lastRefs map[string]searchRefs
 
 	// Short-TTL caches for repeat questions in one session.
 	cacheMu     sync.Mutex
@@ -245,6 +245,11 @@ func (w *WebsearchTool) asTool() Tool {
 		Run:          w.run,
 		RunResult:    w.runResult,
 		approvalArgs: w.approvalArgs,
+		expireRefs: func(owner string) {
+			w.refMu.Lock()
+			delete(w.lastRefs, owner)
+			w.refMu.Unlock()
+		},
 	}
 }
 
@@ -298,10 +303,27 @@ func parseWebArgs(raw json.RawMessage) (webArgs, error) {
 	}
 }
 
+type searchRefs struct {
+	branch string
+	urls   map[string]string
+}
+
+type webBranchKey struct{}
+
+// WithWebBranch scopes result IDs independently of session-owned jobs.
+func WithWebBranch(ctx context.Context, branch string) context.Context {
+	return context.WithValue(ctx, webBranchKey{}, branch)
+}
+
 func (w *WebsearchTool) resolveFetchRef(ctx context.Context, ref string) (string, error) {
 	owner, _ := ctx.Value(jobSessionKey{}).(string)
 	w.refMu.Lock()
-	target := w.lastRefs[owner][strings.ToLower(ref)]
+	branch, _ := ctx.Value(webBranchKey{}).(string)
+	refs := w.lastRefs[owner]
+	var target string
+	if refs.branch == branch {
+		target = refs.urls[strings.ToLower(ref)]
+	}
 	w.refMu.Unlock()
 	if target == "" {
 		return "", fmt.Errorf("unknown result %q in this session (or expired) — use its URL or search again and copy the listed result ID", ref)

@@ -25,10 +25,17 @@ func DescribeCall(tool string, args json.RawMessage) string {
 				return fmt.Sprintf("stop background job %q", a.JobID)
 			}
 			if a.Action == "output" && a.JobID != "" {
-				if a.WaitSeconds == nil || *a.WaitSeconds == 0 {
-					return fmt.Sprintf("read output for %q immediately", a.JobID)
+				desc := fmt.Sprintf("read output for %q", a.JobID)
+				if a.Offset != nil {
+					desc += fmt.Sprintf(" from byte %d", *a.Offset)
 				}
-				return fmt.Sprintf("read output for %q (wait up to %ds)", a.JobID, *a.WaitSeconds)
+				if a.TailLines != nil {
+					desc += fmt.Sprintf(" (last %d lines)", *a.TailLines)
+				}
+				if a.WaitSeconds == nil || *a.WaitSeconds == 0 {
+					return desc + " immediately"
+				}
+				return desc + fmt.Sprintf(" (wait up to %ds)", *a.WaitSeconds)
 			}
 		}
 	case "write":

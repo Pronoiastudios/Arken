@@ -22,11 +22,13 @@ type mainScreen struct {
 	store *session.Store
 	svc   *agent.Service
 
-	sessID string
-	cwd    string
-	model  string
-	title  string
-	yolo   bool
+	sessID      string
+	viewID      string
+	labelTarget string
+	cwd         string
+	model       string
+	title       string
+	yolo        bool
 
 	terminalBlurred bool
 
@@ -105,6 +107,7 @@ type mainScreen struct {
 	pending           []pendingItem
 	attachMode        bool
 	attach            string
+	paste             *clipboardRead
 	clipNameMode      bool
 	clipName          string
 	clipBytes         []byte
@@ -126,6 +129,7 @@ type mainScreen struct {
 	searchCachedQuery string
 	searchReveal      bool
 	keyMode           bool
+	rotatingKey       bool
 	keyInput          textinput.Model
 	history           []string
 	histIdx           int
@@ -200,11 +204,14 @@ func newMainScreen(cfg *config.Config, store *session.Store, svc *agent.Service,
 
 func (m *mainScreen) load() {
 	m.layoutEpoch++
+	m.viewID = "unloaded"
 	tr, err := m.store.Load(m.sessID)
 	if err != nil {
 		m.setNotice(err.Error())
 		return
 	}
+	m.viewID = m.svc.ViewID(tr)
+	m.labelTarget = agent.CurrentBranchTarget(tr)
 	m.cwd = tr.Header.CWD
 	m.title = tr.Header.Title
 	m.items = buildItems(tr)

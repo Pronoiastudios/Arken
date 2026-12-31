@@ -14,6 +14,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 )
 
 // No default wall-clock cutoff: builds and analysis can legitimately run long.
@@ -29,19 +30,22 @@ type bashArgs struct {
 	Action         string `json:"action"`
 	JobID          string `json:"job_id"`
 	WaitSeconds    *int64 `json:"wait_seconds"`
+	Offset         *int64 `json:"offset"`
+	TailLines      *int   `json:"tail_lines"`
 }
 
 func BashTool() Tool {
 	return Tool{
 		Name: "bash",
-		Description: "Run a shell command with bash and return stdout and stderr combined (at most 1 MiB retained; excess output is drained and reported as truncated). " +
+		Description: "Run a shell command with bash and return stdout and stderr combined. Foreground commands retain the first 1 MiB and report truncation. " +
 			"There is no default time limit; use timeout_seconds only for an intentional deadline. " +
 			"For foreground commands, check the [bash exit=N truncated=...] footer for a non-zero exit code or incomplete output. " +
 			"Pipelines use pipefail. Chain required checks with && so a later success cannot mask an earlier failure. " +
 			"A successful foreground command with complete output has no footer. " +
 			"Use background=true for servers, GUI apps, or other ongoing jobs: run the command directly, without &, nohup or disown. The sandbox then survives this call and turn cancellation. " +
-			"Use action=list to list this session's jobs, action=output with job_id to inspect status/output, or action=stop with job_id to stop one. Jobs stop when Arken exits. Ordinary foreground calls cannot leave background children alive. " +
-			"With action=output, set wait_seconds to wait for completion. If the wait expires, the call returns current output and the job keeps running. Omit wait_seconds for an immediate check. " +
+			"Each command has its own PID namespace. ps cannot see other calls' processes. Use action=list to find this session's jobs, then action=output or action=stop with job_id to inspect or stop one. Jobs stop when Arken exits. Ordinary foreground calls cannot leave background children alive. " +
+			"Jobs keep the latest 1 MiB. action=output shows the latest 16 KiB by default. For progress checks, pass next_offset back as offset to read only new output. If more=true, continue from next_offset. Use tail_lines instead for recent lines. " +
+			"Set wait_seconds to wait for completion before reading. On expiry the job keeps running. Omit for an immediate check. " +
 			"Prefer glob/grep/read for finding and reading files. " +
 			"Commands run in a restricted filesystem view without the provider API key. Arken checks approval for each bash call.",
 		Parameters: json.RawMessage(`{
@@ -51,6 +55,8 @@ func BashTool() Tool {
 				"background": {"type":"boolean","description":"Launch a persistent sandboxed job and return its job_id immediately"},
 				"action": {"type":"string","enum":["run","list","output","stop"],"description":"Default run; list/output inspect existing jobs; stop cancels one"},
 				"job_id": {"type":"string","description":"Job ID for output or stop"},
+				"offset": {"type":"integer","minimum":0,"description":"Output only. Read up to 16 KiB from this byte position (0 for the beginning). Omit tail_lines."},
+				"tail_lines": {"type":"integer","minimum":1,"description":"Output only. Show the last N lines within 16 KiB. Omit offset."},
 				"wait_seconds": {"type":"integer","minimum":0,"description":"Maximum seconds to wait for job completion (output only). Zero or omitted returns immediately."},
 				"timeout_seconds": {"type":"integer","description":"Optional deliberate deadline in seconds (1-86400); omit for no time limit"}
 			}
@@ -64,7 +70,7 @@ func runBash(ctx context.Context, raw json.RawMessage) (string, error) {
 	if err := json.Unmarshal(raw, &a); err != nil {
 		return "", fmt.Errorf("bad arguments: %w", err)
 	}
-	if a.Background || (a.Action != "" && a.Action != "run") || a.JobID != "" || a.WaitSeconds != nil {
+	if a.Background || (a.Action != "" && a.Action != "run") || a.JobID != "" || a.WaitSeconds != nil || a.Offset != nil || a.TailLines != nil {
 		return "", errors.New("job operations require the managed bash tool")
 	}
 	if strings.TrimSpace(a.Command) == "" {
@@ -123,8 +129,32 @@ func configureBashCommand(cmd *exec.Cmd) {
 	cmd.WaitDelay = 2 * time.Second
 }
 
+// Screen retained output before it can enter an error, the transcript
+// or a provider request. Keep ordinary terminal text and whitespace intact.
+func shellText(data string) (string, bool) {
+	controls := 0
+	for i := 0; i < len(data); i++ {
+		c := data[i]
+		if c == 127 || c < 32 && c != '\n' && c != '\t' && c != '\r' {
+			controls++
+			if c == 0 || controls >= 4 && controls > len(data)/10 {
+				return binaryNotice(len(data)), true
+			}
+		}
+	}
+	if !utf8.ValidString(data) {
+		return binaryNotice(len(data)), true
+	}
+	return data, false
+}
+
+func binaryNotice(size int) string {
+	return fmt.Sprintf("[omitted %d bytes of binary-looking shell output; request a text excerpt or a hex dump]", size)
+}
+
 func bashResult(ctx, cctx context.Context, timeout time.Duration, buf *boundedCombinedBuffer, runErr error) (string, error) {
-	out := strings.TrimRight(buf.String(), "\n")
+	out, binary := shellText(buf.String())
+	out = strings.TrimRight(out, "\n")
 	if buf.Truncated() {
 		if out != "" {
 			out += "\n"
@@ -148,12 +178,12 @@ func bashResult(ctx, cctx context.Context, timeout time.Duration, buf *boundedCo
 	if errors.As(runErr, &ee) {
 		// A non-zero exit is data, not an error (Audit T1): output stays
 		// copy-pasteable in Content and the status rides in the footer.
-		return withBashFooter(out, ee.ExitCode(), buf.Truncated()), nil
+		return withBashFooter(out, ee.ExitCode(), binary || buf.Truncated()), nil
 	}
 	if runErr != nil {
 		return "", fmt.Errorf("could not run command: %w", runErr)
 	}
-	if buf.Truncated() {
+	if binary || buf.Truncated() {
 		return withBashFooter(out, 0, true), nil
 	}
 	return out, nil

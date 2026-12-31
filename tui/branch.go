@@ -25,6 +25,7 @@ type branchPicker struct {
 	labels   map[string]string
 	canceled map[string]bool
 	cursor   int
+	current  string
 	summ     bool
 	busy     bool
 	frame    int
@@ -47,6 +48,13 @@ func newBranchPicker(svc *agent.Service, sessID string) branchPicker {
 	b.entries = svc.A.BranchTargets(tr)
 	b.canceled = agent.BranchCancellations(tr)
 	b.cursor = max(0, len(b.entries)-1)
+	b.current = agent.CurrentBranchTarget(tr)
+	for i, e := range b.entries {
+		if e.ID == b.current {
+			b.cursor = i
+			break
+		}
+	}
 	for _, entry := range tr.Entries {
 		if entry.Type == session.EntryLabel {
 			b.labels[entry.TargetID] = entry.Label
@@ -251,6 +259,10 @@ func (m mainScreen) branchKey(msg tea.KeyPressMsg) (mainScreen, tea.Cmd) {
 			return m, nil
 		}
 		target := m.bp.entries[m.bp.cursor].ID
+		if target == m.bp.current {
+			m.bp = nil
+			return m, nil
+		}
 		m.bp.busy = true
 		m.bp.err = ""
 		if m.bp.summ {

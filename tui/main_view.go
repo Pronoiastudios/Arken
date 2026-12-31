@@ -182,10 +182,10 @@ func (m mainScreen) View() string {
 	case m.perm != nil:
 		popup = m.renderPermDialog()
 		// Keep spend in its usual corner without displacing approval details.
-		if m.lastTurnEntries != nil && lipgloss.Height(popup)+2 <= m.height {
+		if m.lastTurnEntries != nil && lipgloss.Height(popup)+3 <= m.height {
 			spend := m.spendText()
 			if lipgloss.Width(spend) <= m.width-4 {
-				dialog := lipgloss.Place(m.width, m.height-1, lipgloss.Center, lipgloss.Center, popup)
+				dialog := placePopup(m.width, m.height-1, popup)
 				return dialog + "\n" + lipgloss.PlaceHorizontal(m.width-2, lipgloss.Right, spend)
 			}
 		}
@@ -222,7 +222,7 @@ func (m mainScreen) View() string {
 	if popup != "" {
 		// Place already fills the terminal; transcript margins would add
 		// extra rows/columns and push the dialog beyond its bounds.
-		return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, popup)
+		return placePopup(m.width, m.height, popup)
 	}
 	frame := lipgloss.NewStyle().MarginLeft(viewportMarginX).MarginRight(2).MarginTop(viewportMarginY).Render(content)
 	if m.height > 0 && m.transcriptAvailable() {

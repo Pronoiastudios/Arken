@@ -41,7 +41,12 @@ func TestModelFilterAcceptsPasteThroughRoot(t *testing.T) {
 			} else {
 				root.main, _ = runModel(root.main)
 			}
-			updated, _ := root.Update(catalogMsg{models: []agent.ModelInfo{
+			picker := root.main.mp
+			if birth {
+				picker = &root.newf.modelPicker
+				picker.loadCatalog()
+			}
+			updated, _ := root.Update(catalogMsg{request: picker.loading, models: []agent.ModelInfo{
 				{ID: "stealth/ox-alpha"}, {ID: "vendor/beta"},
 			}})
 			root = updated.(Model)
@@ -131,7 +136,7 @@ func TestModelCommandOpensPopupAndEscCloses(t *testing.T) {
 	if m.mp == nil {
 		t.Fatal(":model did not open the model popup")
 	}
-	if !m.mp.loading || cmd == nil {
+	if m.mp.loading == nil || cmd == nil {
 		t.Fatal(":model did not start a catalogue load")
 	}
 	tr, err := m.store.Load(sessID)
@@ -180,7 +185,6 @@ func TestModelCommandRefusesWhileBusy(t *testing.T) {
 
 func switchFixturePicker(m mainScreen) mainScreen {
 	mp := newModelPicker(testConfig(), nil, m.model)
-	mp.loading = false
 	mp.lists = []modelDef{
 		{name: "stealth/ox-alpha", trusted: true, tag: "default"},
 		{name: "vendor/beta"},
@@ -288,7 +292,6 @@ func TestModelPopupGolden(t *testing.T) {
 	mm, _ := m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	m = mm
 	mp := newModelPicker(testConfig(), nil, "stealth/ox-alpha")
-	mp.loading = false
 	mp.lists = []modelDef{
 		{name: "stealth/ox-alpha", trusted: true, tag: "default"},
 		{
@@ -304,4 +307,20 @@ func TestModelPopupGolden(t *testing.T) {
 	mp.cur = 1
 	m.mp = &mp
 	renderGolden(t, "model_popup_80x24.golden", m.View())
+}
+
+func TestModelPickerIgnoresUnrelatedCatalogs(t *testing.T) {
+	root, _, _ := routedMain(t)
+	m, _ := runModel(root.main)
+	stale := m.mp.loading
+	m, _ = m.modelPopupKey(keyPress(tea.KeyEscape, 0))
+	m, _ = runModel(m)
+	m, _ = m.Update(catalogMsg{request: m.mp.loading, models: []agent.ModelInfo{{ID: m.model}, {ID: "other"}}, recent: []string{"other"}})
+	m, _ = m.modelPopupKey(keyPress(tea.KeyUp, 0))
+	for _, request := range []*catalogRequest{nil, stale} {
+		m, _ = m.Update(catalogMsg{request: request, err: errors.New("offline")})
+		if len(m.mp.recent) != 1 || m.mp.catalogErr != "" || m.mp.visibleModels()[m.mp.cur].name != "other" {
+			t.Fatal("late catalogue replaced recency, warning or cursor")
+		}
+	}
 }

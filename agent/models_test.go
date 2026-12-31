@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -130,15 +131,15 @@ func TestHasActionableReasoningMatchesPickerRefusal(t *testing.T) {
 	}
 }
 
-func TestDiskContextCacheKeepsMultipleModelsAndReadsLegacyShape(t *testing.T) {
+func TestDiskContextCacheKeepsMultipleModelsAndRejectsUnknownSource(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "models.json")
-	if err := writeModelCatalog(path, []ModelInfo{{ID: "model/a", ContextLength: 100000}, {ID: "model/b", ContextLength: 200000}}); err != nil {
-		t.Fatal(err)
-	}
 	var hits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits.Add(1); w.WriteHeader(503) }))
 	defer srv.Close()
 	a, _, _ := testAgent(t, srv)
+	if err := a.writeModelCatalog(path, []ModelInfo{{ID: "model/a", ContextLength: 100000}, {ID: "model/b", ContextLength: 200000}}); err != nil {
+		t.Fatal(err)
+	}
 	a.SetModelsCachePath(path)
 	if a.contextWindow(context.Background(), "model/a") != 100000 || a.contextWindow(context.Background(), "model/b") != 200000 || hits.Load() != 0 {
 		t.Fatal("fresh catalog was lost or fetched again")
@@ -150,8 +151,8 @@ func TestDiskContextCacheKeepsMultipleModelsAndReadsLegacyShape(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.SetModelsCachePath(legacyPath)
-	if got := a.contextWindow(context.Background(), "old/model"); got != 64000 || hits.Load() != 1 {
-		t.Fatalf("legacy disk cache no longer reads: %d", got)
+	if got := a.contextWindow(context.Background(), "old/model"); got != fallbackContextWindow || hits.Load() != 1 {
+		t.Fatalf("trusted an unscoped legacy window: %d", got)
 	}
 }
 
@@ -163,7 +164,7 @@ func TestStaleWindowOfflineBackoff(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "models.json")
 	a.SetModelsCachePath(path)
 	stale := windowCache{Model: "test/model", ContextLength: 65000, FetchedAt: time.Now().Add(-2 * modelsCacheTTL)}
-	if err := writeWindowCacheFile(path, &windowCacheFile{Models: map[string]windowCache{"test/model": stale}}); err != nil {
+	if err := writeWindowCacheFile(path, &windowCacheFile{Source: a.catalogSource(), Models: map[string]windowCache{"test/model": stale}}); err != nil {
 		t.Fatal(err)
 	}
 	for range 4 {
@@ -207,4 +208,26 @@ func seedContextWindow(a *Agent, id string, length int64) {
 		a.catalog = newCatalog(nil)
 	}
 	a.catalog.Models[id] = windowCache{Model: id, ContextLength: length, FetchedAt: a.catalog.CatalogFetchedAt}
+}
+
+func (a *Agent) writeModelCatalog(path string, models []ModelInfo) error {
+	cache := newCatalog(models)
+	cache.Source = a.catalogSource()
+	return writeWindowCacheFile(path, &cache)
+}
+
+func TestSharedCatalogCacheRejectsOtherEndpoint(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cache")
+	for _, window := range []int64{50100, 72300} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprintf(w, `{"data":[{"id":"test/model","context_length":%d}]}`, window)
+		}))
+		a, _, _ := testAgent(t, srv)
+		a.SetModelsCachePath(path)
+		got := a.contextWindow(context.Background())
+		srv.Close()
+		if got != window {
+			t.Fatalf("new endpoint wanted %d got %d", window, got)
+		}
+	}
 }

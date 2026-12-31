@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -467,8 +469,8 @@ func TestContextWindowFromMetadataAndCache(t *testing.T) {
 	ag2 := New(cfg, st, "sys", reg, os.Stdout)
 	ag2.SetModelsCachePath(cachePath)
 	ag2.sys.baseURL = deadURL
-	if got := ag2.contextWindow(context.Background()); got != 777 {
-		t.Fatalf("stale cache should serve offline (got %d)", got)
+	if got := ag2.contextWindow(context.Background()); got != fallbackContextWindow {
+		t.Fatalf("cache of unknown origin supplied a window (got %d)", got)
 	}
 
 	unknownCfg := &config.Config{APIKey: "k", DefaultModel: "ghost/model", BaseURL: srv.URL}
@@ -701,18 +703,34 @@ func TestEstimateTokensCountsImages(t *testing.T) {
 	base := estimateTokens(textOnly, allImages)
 
 	imgPath := filepath.Join(t.TempDir(), "pic.png")
-	if err := os.WriteFile(imgPath, make([]byte, 8192), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	withImage := []session.Entry{{Type: session.EntryMessage,
 		Message: &session.MessagePayload{Role: "user", Text: "hello", Images: []string{imgPath}}}}
-	got := estimateTokens(withImage, allImages)
 	if cost := estimateTokens(withImage, noImages) - base; cost <= 0 || cost > 30 {
 		t.Fatalf("expected only the omitted-image label for a text-only model, got %d tokens", cost)
 	}
-	// 8192 bytes count as chars: ~2048 extra tokens on top of the text.
-	if got-base < 2000 {
-		t.Fatalf("image barely counted: base=%d withImage=%d", base, got)
+	// The same pixels take a few KiB compressed and several MiB uncompressed.
+	img := image.NewGray(image.Rect(0, 0, 1400, 1050))
+	var first int64
+	for _, level := range []png.CompressionLevel{png.DefaultCompression, png.NoCompression} {
+		f, err := os.Create(imgPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		enc := png.Encoder{CompressionLevel: level}
+		err = enc.Encode(f, img)
+		if closeErr := f.Close(); err != nil || closeErr != nil {
+			t.Fatal(err, closeErr)
+		}
+		cost := estimateTokens(withImage, allImages) - base
+		source := transcriptSource(withImage)
+		if cost < 1000 || cost > 4000 || (first != 0 && cost != first) || len(source.Images) != 1 || source.tokens("") > 4100 {
+			t.Fatalf("image cost changed with compression or encoding: history=%d summary=%d", cost, source.tokens(""))
+		}
+		first = cost
+	}
+	withImage[0].Message.Images[0] = writeTestPNG(t, t.TempDir())
+	if tiny := estimateTokens(withImage, allImages) - base; tiny <= 0 || tiny >= first {
+		t.Fatalf("tiny image cost %d vs full-size %d", tiny, first)
 	}
 
 	missing := []session.Entry{{Type: session.EntryMessage,
@@ -855,5 +873,30 @@ func TestAutoCompactAfterInstructionChange(t *testing.T) {
 				t.Fatalf("started next turn with summary = %v", got)
 			}
 		})
+	}
+}
+
+func TestManualCompactionBelowTailTargetKeepsRecentTurns(t *testing.T) {
+	var reqs []chatRequest
+	a, st, _ := compactTestAgent(t, compactScriptedServer(t, []string{textSSE("brief")}, &reqs), 0)
+	tr := seedHistory(t, st, 12)
+	id := tr.Header.ID
+	photo := session.Entry{Type: session.EntryMessage, Message: &session.MessagePayload{Role: "user", Images: []string{writeTestPNG(t, t.TempDir())}}}
+	if err := a.appendEntry(id, tr.TipID(), &photo); err != nil {
+		t.Fatal(err)
+	}
+	if did, err := a.CompactNow(context.Background(), id); err != nil || !did {
+		t.Fatalf("manual compaction failed: %v", err)
+	}
+	after, err := st.Load(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	active, err := session.ContextEntries(after)
+	if err != nil || len(active) < 7 || active[len(active)-1].ID != photo.ID || active[0].Type != session.EntryCompaction {
+		t.Fatalf("lost recent history: %d entries, %v", len(active), err)
+	}
+	if did, err := a.CompactNow(context.Background(), id); did || err == nil || len(reqs) != 1 {
+		t.Fatal("compacted the same checkpoint again")
 	}
 }

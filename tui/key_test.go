@@ -87,6 +87,38 @@ func TestVimMovementAliasesAreInert(t *testing.T) {
 
 }
 
+func TestManagedKeyNeverOpensLocalEditorOrRotatesAnotherService(t *testing.T) {
+	m := contractMain(t)
+	m.cfg.APIKey = ""
+	m.cfg.CredentialSocket = "/another/service.sock"
+	m, cmd := typeCommand(m, ":key")
+	if cmd != nil || m.keyMode || m.rotatingKey || m.input.Value() != "" || !strings.Contains(m.notice, "Custom socket") {
+		t.Fatal("custom service did not keep control of its own key")
+	}
+
+	m.cfg.CredentialSocket = serviceSocket
+	m.streaming = true
+	m, cmd = typeCommand(m, ":key")
+	if cmd != nil || m.keyMode || m.rotatingKey || m.notice != busyNotice {
+		t.Fatal("an active turn allowed credential rotation")
+	}
+}
+
+func TestKeyHandoffDropsEarlyPaste(t *testing.T) {
+	m := contractMain(t)
+	m.rotatingKey = true
+	m, _ = m.Update(tea.PasteMsg{Content: "early paste"})
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'x', Text: "x"})
+	m, _ = m.Update(keyRotationDone{})
+	if m.input.Value() != "" || len(m.history) != 0 {
+		t.Fatal("input during terminal handoff leaked into the conversation")
+	}
+	m, _ = m.Update(tea.PasteMsg{Content: "ordinary message"})
+	if m.input.Value() != "ordinary message" {
+		t.Fatal("editor did not resume after terminal handoff")
+	}
+}
+
 func TestKeyCommandMasksPersistsAndActivatesReplacement(t *testing.T) {
 	const oldKey = "sk-or-v1-old-secret"
 	const newKey = "sk-or-v1-new-secret"

@@ -319,15 +319,15 @@ func TestTitlesStayBoundedAndLegacyHeadersRemainListed(t *testing.T) {
 	if len([]rune(meta.Title)) != 50 {
 		t.Fatal("unbounded create title")
 	}
-	if err := st.Rename(meta.ID, strings.Repeat("á\n", 70000)); err != nil {
+	if err := st.Rename(meta.ID, strings.Repeat("  á\n\v\f\u2028\u2029", 70000)); err != nil {
 		t.Fatal(err)
 	}
 	tr, err := st.Load(meta.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len([]rune(tr.Header.Title)) != 50 || strings.Contains(tr.Header.Title, "\n") {
-		t.Fatal("unbounded rename title")
+	if tr.Header.Title != strings.Repeat("á ", 24)+"á" {
+		t.Fatalf("rename did not collapse whitespace within the title limit: %q", tr.Header.Title)
 	}
 	// Old files can have long titles. Listing uses the same record bound as
 	// loading, so it must still show those files rather than silently omit them.
@@ -508,5 +508,60 @@ func TestLatestFractionalSecondsAndHeaderWithoutNewline(t *testing.T) {
 	tr, err := st.Load(meta.ID)
 	if err != nil || tr.Header.Title != "updated" {
 		t.Fatalf("header rewrite: %v %v", tr, err)
+	}
+}
+
+func TestRetryAfterPreWriteFailure(t *testing.T) {
+	st, _ := NewStore(t.TempDir())
+	meta, _ := st.Create("", "retry")
+	path := filepath.Join(st.Dir, meta.ID+".jsonl")
+	if err := os.Rename(path, path+".offline"); err != nil {
+		t.Fatal(err)
+	}
+	e := mkMsg("turn", "", "user", "retry")
+	if err := st.AppendToBranch(meta.ID, e); err == nil {
+		t.Fatal("missing file accepted")
+	}
+	if err := os.Rename(path+".offline", path); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AppendToBranch(meta.ID, e); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSessionReadBoundaries(t *testing.T) {
+	st, _ := NewStore(t.TempDir())
+	meta, _ := st.Create("", "healthy")
+	path := filepath.Join(st.Dir, meta.ID+".jsonl")
+	header, _ := os.ReadFile(path)
+	write := func(name, data string) {
+		t.Helper()
+		if err := os.WriteFile(name, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(path, "\n  \n"+string(header))
+	if list, err := st.List(); err != nil || len(list) != 1 {
+		t.Errorf("leading blanks: %v", err)
+	}
+	if err := st.Rename(meta.ID, "updated"); err != nil {
+		t.Error(err)
+	}
+	write(path, string(header)+`{"type":"message","id":"broken","message":null}`)
+	if _, err := st.Load(meta.ID); err == nil {
+		t.Error("accepted missing message")
+	}
+	write(path, string(header))
+	write(filepath.Join(st.Dir, "copy.jsonl"), string(header))
+	if list, err := st.List(); len(list) != 1 || err == nil {
+		t.Error("copy aliased original")
+	}
+	bad, _ := st.Create("", "newer")
+	if err := st.AppendToBranch(bad.ID, Entry{Type: EntryCompaction, ID: "cut", FirstKeptEntryID: "missing"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := st.Latest(); got == nil || got.ID != meta.ID || err == nil {
+		t.Errorf("bad cut selected: %v, %v", got, err)
 	}
 }

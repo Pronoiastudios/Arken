@@ -23,6 +23,7 @@ type queuedMsg struct {
 	editing        bool
 	steeringTurn   string
 	injecting      bool
+	viewID         string
 	displayedModel string // model shown when submitted or explicitly retried
 	held           bool   // preflight failed; edit or drop explicitly before retrying
 }
@@ -68,12 +69,14 @@ type Service struct {
 	mu           sync.Mutex
 	runningSess  string
 	runningTurn  string
+	runningView  string
 	runningModel string // verified under the session lease before the turn starts
 	turnCancel   context.CancelFunc
 	turnDone     <-chan struct{}
 	blocked      map[string]error
 	permissions  map[chan bool]*permissionWait
 	maintenance  *Maintenance
+	localOps     map[string]bool
 	queues       map[string][]queuedMsg
 	order        []string
 	events       map[string]chan Event
@@ -100,6 +103,7 @@ func NewService(a *Agent) *Service {
 	costCtx, costCancel := context.WithCancel(context.Background())
 	s := &Service{
 		A:            a,
+		localOps:     map[string]bool{},
 		queues:       map[string][]queuedMsg{},
 		events:       map[string]chan Event{},
 		blocked:      map[string]error{},
@@ -540,36 +544,58 @@ func (s *Service) blockedErrorLocked(sessID string) error {
 	return s.A.store.Unsaved(sessID)
 }
 
-func (s *Service) Send(sessID, text string, displayedModel ...string) error {
-	s.mu.Lock()
-	if s.stopping {
-		s.mu.Unlock()
-		return errExiting
-	}
-	blocked := s.blockedErrorLocked(sessID)
-	s.mu.Unlock()
-	if blocked != nil {
-		return fmt.Errorf("session has unsaved work; resolve storage failure before continuing: %w", blocked)
-	}
-	images, err := s.A.preparePendingImages(sessID)
+// ViewID follows local queue progress. A branch jump, external turn or
+// policy change must be seen by the submitting screen before it can send.
+func (s *Service) ViewID(tr *session.Transcript) string {
+	path, err := tr.PathToLeaf()
 	if err != nil {
-		return err
+		return "invalid"
 	}
-	msg := queuedMsg{id: session.NewID(), sessID: sessID, text: text, images: images}
-	if len(displayedModel) > 0 {
-		msg.displayedModel = displayedModel[0]
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := len(path) - 1; i >= 0; i-- {
+		e := path[i]
+		if e.Type != session.EntryLabel && !s.localOps[e.TurnID] && !s.localOps[e.ID] {
+			return tr.BranchID + "/" + e.ID
+		}
 	}
+	return tr.BranchID + "/"
+}
+
+func (s *Service) Send(sessID, text string, displayed ...string) error {
 	s.mu.Lock()
 	if s.stopping {
 		s.mu.Unlock()
-		s.A.discardSnapshots(sessID, images)
 		return errExiting
 	}
 	if err := s.blockedErrorLocked(sessID); err != nil {
 		s.mu.Unlock()
-		s.A.discardSnapshots(sessID, images)
-		return fmt.Errorf("session has unsaved work: %w", err)
+		return fmt.Errorf("session has unsaved work; resolve storage failure before continuing: %w", err)
 	}
+	// Shutdown must wait for an in-flight send to return staged files
+	// to the draft before sweeping them.
+	s.work.Add(1)
+	s.mu.Unlock()
+	defer s.work.Done()
+	images, err := s.A.preparePendingImages(sessID)
+	if err != nil {
+		return err
+	}
+	msg := queuedMsg{id: session.NewID(), sessID: sessID, text: text, images: images.snapshots}
+	msg.setDestination(displayed)
+	s.mu.Lock()
+	if s.stopping {
+		err = errExiting
+	} else if blocked := s.blockedErrorLocked(sessID); blocked != nil {
+		err = fmt.Errorf("session has unsaved work: %w", blocked)
+	}
+	if err != nil {
+		s.mu.Unlock()
+		s.A.discardSnapshots(sessID, images.snapshots)
+		s.A.restoreImages(sessID, images)
+		return err
+	}
+	defer images.accepted()
 	if s.runningSess != "" || s.settling || len(s.order) > 0 {
 		s.enqueueLocked(msg)
 		s.mu.Unlock()
@@ -677,8 +703,13 @@ func (s *Service) start(msg queuedMsg) {
 			if err := msg.checkModel(model); err != nil {
 				return err
 			}
+			if msg.viewID != "" && msg.viewID != s.ViewID(tr) {
+				return errors.New("conversation changed in another window · review the updated branch before retrying")
+			}
 			s.mu.Lock()
+			s.localOps[msg.id] = true
 			s.runningModel = model
+			s.runningView = msg.viewID
 			s.mu.Unlock()
 			return nil
 		}
@@ -714,7 +745,7 @@ func (s *Service) start(msg queuedMsg) {
 		if err != nil {
 			s.emit(msg.sessID, Event{Kind: EventError, TurnID: msg.id, Canceled: canceled, Unsaved: unsaved, Retained: held, Text: err.Error()})
 		} else if terminal != nil {
-			terminal.Canceled = canceled
+			terminal.Canceled = canceled && !submission.completed
 			s.emit(msg.sessID, *terminal)
 		}
 		s.ReconcileCosts(msg.sessID)
@@ -747,6 +778,7 @@ func (s *Service) finish(sessID string) (queuedMsg, bool) {
 	for i := range s.queues[sessID] {
 		s.queues[sessID][i].steeringTurn = ""
 	}
+	s.runningView = ""
 	s.runningTurn, s.runningModel, s.turnCancel, s.turnDone = "", "", nil, nil
 	next, ok := s.dequeueNextLocked()
 	if ok {

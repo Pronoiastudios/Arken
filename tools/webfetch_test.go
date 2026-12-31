@@ -996,3 +996,28 @@ func TestWebFetchChangedPDFRetainsBothOriginals(t *testing.T) {
 		}
 	}
 }
+
+func TestWebFetchBoundsLinkOutputAndCachesPage(t *testing.T) {
+	hits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		w.Header().Set("Content-Type", "text/html")
+		fmt.Fprintf(w, `<head><meta name="citation_title" content="Title"><meta name="citation_pdf_url" content="/%s"></head><p>Text</p>`, strings.Repeat("x", 4000))
+		for i := 0; i < 15; i++ {
+			fmt.Fprintf(w, `<a href="/%d/%s">big</a>`, i, strings.Repeat("z", 20000))
+		}
+		fmt.Fprint(w, `<a href="/short">valid</a>`)
+	}))
+	defer srv.Close()
+	tool, stop := NewWebsearchTool("", "", "", true)
+	defer stop()
+	for range 2 {
+		out, err := searchCall(t, tool, map[string]any{"url": srv.URL, "max_chars": 1024})
+		if err != nil || len(out) > 2048 || !strings.Contains(out, "Title: Title") || !strings.Contains(out, srv.URL+"/short") || strings.Contains(out, "xxxx") {
+			t.Errorf("short link missing or excessive output: %d bytes, %v", len(out), err)
+		}
+	}
+	if hits != 1 {
+		t.Fatalf("uncached page: %d downloads", hits)
+	}
+}

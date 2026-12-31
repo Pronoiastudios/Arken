@@ -231,7 +231,7 @@ func (m mainScreen) instructionKey(msg tea.KeyPressMsg) (mainScreen, tea.Cmd) {
 		case "esc", "tab":
 			p.preview = ""
 		default:
-			p.offset = instructionMove(key, p.offset, max(1, len(lines)-page+1), page)
+			p.offset = movePickerCursor(key, p.offset, len(lines)-page+1, page)
 		}
 		return m, nil
 	}
@@ -255,7 +255,7 @@ func (m mainScreen) instructionKey(msg tea.KeyPressMsg) (mainScreen, tea.Cmd) {
 			p.filter("")
 		}
 	case "up", "down", "home", "end", "pgup", "pgdown":
-		f.cursor = instructionMove(key, f.cursor, len(f.items), pickerRowLimit(m.height, 11, 10))
+		f.cursor = movePickerCursor(key, f.cursor, len(f.items), p.listRows(m.height))
 	case "backspace":
 		if r := []rune(f.query); len(r) > 0 {
 			return m, p.filter(string(r[:len(r)-1]))
@@ -304,22 +304,11 @@ func (m mainScreen) instructionKey(msg tea.KeyPressMsg) (mainScreen, tea.Cmd) {
 	return m, nil
 }
 
-func instructionMove(key string, cur, n, page int) int {
-	switch key {
-	case "up":
-		cur--
-	case "down":
-		cur++
-	case "pgup":
-		cur -= page
-	case "pgdown":
-		cur += page
-	case "home":
-		cur = 0
-	case "end":
-		cur = n - 1
+func (p *instructionPicker) listRows(height int) int {
+	if p.dir != "" {
+		height-- // Current directory above the filter.
 	}
-	return clampInt(cur, 0, max(0, n-1))
+	return pickerRowLimit(height, 11, 10)
 }
 
 func (p *instructionPicker) previewRows(width, height int) (int, []string) {
@@ -354,7 +343,7 @@ func (p *instructionPicker) view(width, height int) string {
 	}
 	rows = append(rows, text.Render(":"+visibleTail(pickerPathText(f.query), w-1)), "")
 	n := len(f.items)
-	start, end := modelWindow(f.cursor, n, pickerRowLimit(height, 11, 10))
+	start, end := modelWindow(f.cursor, n, p.listRows(height))
 	for i := start; i < end; i++ {
 		item := f.items[i]
 		row := p.row(item, i == f.cursor, w)

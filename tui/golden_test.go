@@ -99,6 +99,7 @@ func TestResumeGolden(t *testing.T) {
 		`{"type":"session","version":1,"id":"bbbb2222","timestamp":"2026-08-26T09:00:00Z","cwd":"/home/example/work","title":""}`,
 		`{"type":"session","version":1,"id":"cccc3333","timestamp":"2026-08-25T08:00:00Z","cwd":"/home/example/work","title":"Prompt revision"}`,
 	}
+	names := []string{"aaaa1111", "bbbb2222", "cccc3333"}
 	for i, h := range headers {
 		if err := os.WriteFile(filepath.Join(dir, names[i]+".jsonl"), []byte(h+"\n"), 0o600); err != nil {
 			t.Fatal(err)

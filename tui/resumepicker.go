@@ -11,6 +11,7 @@ import (
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
 type resumepicker struct {
@@ -35,7 +36,12 @@ func newResumePicker(store *session.Store, from screenID) resumepicker {
 	r := resumepicker{store: store, from: from, names: map[string]string{}}
 	list, err := store.List()
 	if err != nil {
-		r.err = err.Error()
+		first, _, _ := strings.Cut(err.Error(), "\n")
+		if count := strings.Count(err.Error(), "\n") + 1; count > 1 {
+			r.err = fmt.Sprintf("%d unreadable session files skipped", count)
+		} else {
+			r.err = permissionText(first)
+		}
 	}
 	r.items = list
 	for _, meta := range list {
@@ -207,22 +213,20 @@ func resumePanelWidth(width int) int {
 }
 
 func resumePickerStatus(width int) string {
-	status := "type to search · ↑↓ choose · enter resume · esc back"
-	if width > 0 && lipgloss.Width(status) > width {
-		return "type search · ↑↓ choose · enter · esc back"
-	}
-	return status
+	return pickerStatus(width, "type to search · ↑↓ choose · enter resume · esc back")
 }
 
 func (r resumepicker) View() string {
-	rows := []string{popupHeader("Session"), "", r.filter.View(), ""}
+	rows := []string{popupHeader("Session"), "", pickerFilterView(r.filter, r.width-4), ""}
 	visible := r.visible()
+	fixed := filteredPickerFixedRows
 	if r.err != "" {
-		rows = append(rows, amber.Render(r.err))
+		fixed++
+		rows = append(rows, amber.Render(ansi.Truncate(r.err, resumePanelWidth(r.width), "…")))
 	} else if len(visible) == 0 {
 		rows = append(rows, dim.Render("no sessions match"))
 	}
-	start, end := modelWindow(r.cursor, len(visible), pickerRowLimit(r.height, 9, resumeRowLimit))
+	start, end := modelWindow(r.cursor, len(visible), pickerRowLimit(r.height, fixed, resumeRowLimit))
 	if start > 0 {
 		rows = append(rows, dimmer.Render(fmt.Sprintf("  ↑ %d more", start)))
 	}
@@ -233,5 +237,5 @@ func (r resumepicker) View() string {
 	if end < len(visible) {
 		rows = append(rows, dimmer.Render(fmt.Sprintf("  ↓ %d more", len(visible)-end)))
 	}
-	return lipglossJoinVertical(rows...) + "\n\n" + renderHint(resumePickerStatus(r.width), "↑↓", "enter", "esc")
+	return lipglossJoinVertical(rows...) + "\n\n" + renderHint(resumePickerStatus(r.width-4), "↑↓", "enter", "esc")
 }

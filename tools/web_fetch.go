@@ -295,38 +295,31 @@ func (w *WebsearchTool) retrieve(ctx context.Context, a webArgs) (Result, error)
 	} else if noBody {
 		out += "\n[No body text extracted beyond headings, headers or footers.]"
 	}
+	redirect := ""
+	if !sameURL(u, finalURL) {
+		if address := finalURL.String(); len(address) <= min(charCap, maxSourceURLBytes) {
+			redirect = fmt.Sprintf("\n\n[the page redirected to %s]", address)
+		} else {
+			redirect = "\n\n[the page redirected to an address too long to display]"
+		}
+	}
 	if isHTML {
 		linkSource := decoded
 		if ok {
 			linkSource = cleaned
 		}
-		var baseRef *url.URL
-		if baseHref != "" {
-			if ref, perr := url.Parse(baseHref); perr == nil {
-				br := finalURL.ResolveReference(ref)
-				br.Fragment = ""
-				if (br.Scheme == "http" || br.Scheme == "https") && br.User == nil {
-					baseRef = br
-				}
-			}
-		}
+		baseRef := pageBaseURL(finalURL, baseHref)
 		metadataBase := finalURL
 		if baseRef != nil {
 			metadataBase = baseRef
 		}
-		out += metadata.format(metadataBase)
-		if links := extractLinks(finalURL, linkSource, baseRef); len(links) > 0 {
-			var lb strings.Builder
-			lb.WriteString("\n\nLinks on the page:")
-			for i, l := range links {
-				fmt.Fprintf(&lb, "\n%d. %s", i+1, l)
-			}
-			out += lb.String()
+		// Keep the requested page text intact. Supplementary fields get a
+		// separate bounded allowance and cannot push it out of the cache.
+		if budget := min(charCap, 16<<10, fetchCacheMaxOut-len(out)-len(redirect)); budget > 0 {
+			out += pageDetails(metadata.fields(metadataBase), extractLinks(finalURL, linkSource, baseRef), budget)
 		}
 	}
-	if !sameURL(u, finalURL) {
-		out += fmt.Sprintf("\n\n[the page redirected to %s]", finalURL)
-	}
+	out += redirect
 	// Page text is safe to reuse until the TTL expires; PDF entries above
 	// additionally validate the saved file and session folder.
 	if err := ctx.Err(); err != nil {
@@ -336,6 +329,39 @@ func (w *WebsearchTool) retrieve(ctx context.Context, a webArgs) (Result, error)
 		w.putFetch(fckey, out)
 	}
 	return Result{Content: out}, nil
+}
+
+// Keep whole fields and URLs. A long link must not hide shorter ones.
+func pageDetails(fields, links []string, budget int) string {
+	var b strings.Builder
+	const omitted = "\n[some page metadata or links omitted]"
+	skipped := false
+	add := func(line string) bool {
+		if b.Len()+len(line) > budget {
+			skipped = true
+			return false
+		}
+		b.WriteString(line)
+		return true
+	}
+	header := "\n\nPage metadata (supplied by the site):"
+	for _, field := range fields {
+		if add(header + "\n" + field) {
+			header = ""
+		}
+	}
+	header = "\n\nLinks on the page:"
+	n := 1
+	for _, link := range links {
+		if add(fmt.Sprintf("%s\n%d. %s", header, n, link)) {
+			header = ""
+			n++
+		}
+	}
+	if skipped && b.Len()+len(omitted) <= budget {
+		b.WriteString(omitted)
+	}
+	return b.String()
 }
 
 func sameURL(a, b *url.URL) bool {

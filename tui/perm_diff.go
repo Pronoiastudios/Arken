@@ -146,10 +146,12 @@ func parsePermText(tool, text string) (*permFileChange, bool) {
 		}
 		if idx := strings.LastIndex(newBody, "\n… +"); idx >= 0 {
 			tail := newBody[idx+len("\n… +"):]
-			if n, err := strconv.Atoi(strings.Fields(tail)[0]); err == nil {
-				c.omitted = n
+			if fields := strings.Fields(tail); len(fields) > 0 {
+				if n, err := strconv.Atoi(fields[0]); err == nil {
+					c.omitted = n
+					newBody = newBody[:idx]
+				}
 			}
-			newBody = newBody[:idx]
 		}
 		c.oldLines = permSplitLines(oldBody)
 		c.newLines = permSplitLines(newBody)

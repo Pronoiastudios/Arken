@@ -24,7 +24,7 @@ func seedReasoningCatalog(t *testing.T, ag *Agent, id string, supported []string
 			DefaultEnabled: true,
 		},
 	}
-	if err := writeModelCatalog(cachePath, []ModelInfo{info}); err != nil {
+	if err := ag.writeModelCatalog(cachePath, []ModelInfo{info}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -215,7 +215,7 @@ func TestReasoningPinNeverReachesTheWireWithoutMetadataSupport(t *testing.T) {
 
 	cachePath := filepath.Join(t.TempDir(), "models-cache.json")
 	ag.SetModelsCachePath(cachePath)
-	if err := writeModelCatalog(cachePath, []ModelInfo{{
+	if err := ag.writeModelCatalog(cachePath, []ModelInfo{{
 		ID: "test/model", ContextLength: 100000,
 		SupportedParameters: []string{"tools"},
 	}}); err != nil {
@@ -310,7 +310,7 @@ func TestReasoningPinDroppedWhenNotActionable(t *testing.T) {
 			ag, st, _ := testAgent(t, srv)
 			cachePath := filepath.Join(t.TempDir(), "models-cache.json")
 			ag.SetModelsCachePath(cachePath)
-			if err := writeModelCatalog(cachePath, []ModelInfo{info}); err != nil {
+			if err := ag.writeModelCatalog(cachePath, []ModelInfo{info}); err != nil {
 				t.Fatal(err)
 			}
 			meta, err := st.Create(t.TempDir(), "not actionable", "test/model")
@@ -339,7 +339,7 @@ func TestReasoningOffDroppedWhenCannotDisable(t *testing.T) {
 	ag, st, _ := testAgent(t, srv)
 	cachePath := filepath.Join(t.TempDir(), "models-cache.json")
 	ag.SetModelsCachePath(cachePath)
-	if err := writeModelCatalog(cachePath, []ModelInfo{{
+	if err := ag.writeModelCatalog(cachePath, []ModelInfo{{
 		ID: "test/model", ContextLength: 100000,
 		SupportedParameters: []string{"reasoning", "tools"},
 		Reasoning: &ReasoningInfo{

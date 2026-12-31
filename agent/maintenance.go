@@ -19,6 +19,8 @@ type Maintenance struct {
 	once    sync.Once
 }
 
+type maintenanceIDKey struct{}
+
 func (s *Service) BeginMaintenance(sessID string) *Maintenance {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -27,6 +29,8 @@ func (s *Service) BeginMaintenance(sessID string) *Maintenance {
 	}
 	ctx, cancel := context.WithCancel(withSessionID(context.Background(), sessID))
 	op := &Maintenance{ID: session.NewID(), Context: ctx, session: sessID, service: s, cancel: cancel}
+	op.Context = context.WithValue(ctx, maintenanceIDKey{}, op.ID)
+	s.localOps[op.ID] = true
 	s.runningSess, s.maintenance = sessID, op
 	s.work.Add(1)
 	return op

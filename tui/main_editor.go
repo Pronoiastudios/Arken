@@ -39,6 +39,7 @@ func (m mainScreen) updateEditor(msg tea.Msg, openAt bool) (mainScreen, tea.Cmd)
 }
 
 func (m *mainScreen) resetEditor() {
+	m.cancelPaste()
 	m.input.Reset()
 	m.cp = nil
 	m.histIdx = 0

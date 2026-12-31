@@ -45,6 +45,7 @@ func Run(cfg *config.Config, store *session.Store, ag *agent.Agent) error {
 	m := New(cfg, store, ag)
 	final, err := tea.NewProgram(m).Run()
 	if app, ok := final.(Model); ok {
+		app.main.cancelPaste()
 		app.main.stopReader()
 	}
 	return errors.Join(err, m.svc.Shutdown())
@@ -122,7 +123,7 @@ func (m *Model) updateActive(msg tea.Msg) tea.Cmd {
 	}
 	if m.screen != screenMain {
 		switch event := msg.(type) {
-		case readerBatch:
+		case readerBatch, exportDoneMsg, labelDoneMsg, transcriptCopiedMsg, keyRotationDone, noticeExpiredMsg:
 			var cmd tea.Cmd
 			m.main, cmd = m.main.Update(msg)
 			return cmd
@@ -158,6 +159,7 @@ func (m *Model) updateActive(msg tea.Msg) tea.Cmd {
 }
 
 func (m *Model) applyNav(msg navMsg) {
+	m.main.cancelPaste()
 	m.screen = msg.to
 	switch msg.to {
 	case screenNewflow:
@@ -186,8 +188,7 @@ func (m *Model) applyNav(msg navMsg) {
 			}
 			meta, err := m.store.Create(msg.dir, "", model)
 			if err != nil {
-				m.notice = err.Error()
-				m.screen = screenEntry
+				m.openFailed(err)
 				return
 			}
 			sess, model = meta.ID, meta.Model
@@ -195,8 +196,7 @@ func (m *Model) applyNav(msg navMsg) {
 		}
 		if !fresh {
 			if _, err := m.agent.EnsureSessionCWD(sess); err != nil {
-				m.notice = err.Error()
-				m.screen = screenEntry
+				m.openFailed(err)
 				return
 			}
 		}
@@ -208,6 +208,16 @@ func (m *Model) applyNav(msg navMsg) {
 			m.main.setNotice("Discuss mode · could not save starting mode: " + m.notice)
 			m.notice = ""
 		}
+	}
+}
+
+func (m *Model) openFailed(err error) {
+	if m.main.sessID != "" {
+		m.screen = screenMain
+		m.main.setNotice(permissionText(err.Error()))
+	} else {
+		m.notice = permissionText(err.Error())
+		m.screen = screenEntry
 	}
 }
 
@@ -239,10 +249,10 @@ func (m Model) View() tea.View {
 	case screenEntry:
 		content = lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, m.entry.View())
 	case screenNewflow:
-		content = lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, m.newf.View())
+		content = placePopup(m.width, m.height, m.newf.View())
 		title = "Arken · new"
 	case screenResume:
-		content = lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, m.resume.View())
+		content = placePopup(m.width, m.height, m.resume.View())
 		title = "Arken · resume"
 	case screenMain:
 		content = lipgloss.Place(m.width, m.height, lipgloss.Left, lipgloss.Top, m.main.View())

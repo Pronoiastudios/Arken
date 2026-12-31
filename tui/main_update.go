@@ -18,6 +18,14 @@ func normalizeInput(msg tea.Msg) tea.Msg {
 }
 
 func (m mainScreen) Update(msg tea.Msg) (mainScreen, tea.Cmd) {
+	// ExecProcess runs after this update returns. Ignore typeahead during
+	// the handoff so an early paste cannot become a conversation draft.
+	if m.rotatingKey {
+		switch msg.(type) {
+		case tea.KeyPressMsg, tea.PasteMsg, tea.MouseMsg:
+			return m, nil
+		}
+	}
 	if tick, ok := msg.(animationTickMsg); ok && tick != m.animation {
 		return m, nil
 	}
@@ -40,6 +48,7 @@ func (m mainScreen) Update(msg tea.Msg) (mainScreen, tea.Cmd) {
 	// A dialog can consume the timer that would reveal a blinking cursor.
 	// Leave covered editors with a visible cursor for when they return.
 	if !next.editorAvailable() {
+		next.cancelPaste()
 		next.input.cursor.IsBlinked = false
 	}
 	if next.perm != nil {
@@ -68,6 +77,10 @@ func (m mainScreen) update(msg tea.Msg) (mainScreen, tea.Cmd) {
 		m.clicks = selectionClicks{}
 	}
 	switch msg := msg.(type) {
+	case keyRotationDone:
+		m.rotatingKey = false
+		m.showKeyRotationResult(msg.err)
+		return m, nil
 	case *selectionScroll:
 		if m.edgeScroll != msg {
 			return m, nil
@@ -182,7 +195,7 @@ func (m mainScreen) update(msg tea.Msg) (mainScreen, tea.Cmd) {
 			// A press provisionally pauses follow so a chunk arriving
 			// mid-gesture cannot yank the view before the drag starts.
 			// A plain click without drag restores follow on release; only
-			// a real drag (or fold) keeps the view paused.
+			// a real drag keeps the view paused.
 			wasFollow := m.follow
 			m.follow = false
 			m.clearSelection()
@@ -222,6 +235,9 @@ func (m mainScreen) update(msg tea.Msg) (mainScreen, tea.Cmd) {
 		}
 		if foldWasArmed && m.clickInViewport(msg.X, msg.Y) && m.toggleReasonAt(msg.X, msg.Y) {
 			m.clearSelection()
+			if m.vp.AtBottom() {
+				m.follow = armedFollow
+			}
 			m.renders()
 			return m, nil
 		}
@@ -329,9 +345,11 @@ func (m mainScreen) update(msg tea.Msg) (mainScreen, tea.Cmd) {
 			m.setTransient("(exported active branch to " + msg.path + ")")
 		}
 		return m, m.renders()
+	case clipboardResult:
+		return m.finishPaste(msg)
 	case catalogMsg:
 		if m.mp != nil {
-			m.mp.applyCatalog(msg)
+			m.mp.receiveCatalog(msg)
 		}
 		m.refreshEffortPicker()
 		m.refreshReasoningEffort()
@@ -485,6 +503,8 @@ func (m mainScreen) update(msg tea.Msg) (mainScreen, tea.Cmd) {
 		case "tab":
 			return runDiscuss(m)
 		case "esc":
+			reading := m.paste != nil
+			m.cancelPaste()
 			if m.selActive || m.selArmed {
 				// Esc dismisses a held selection and also aborts an armed
 				// press that never reached release (which otherwise falls
@@ -511,6 +531,8 @@ func (m mainScreen) update(msg tea.Msg) (mainScreen, tea.Cmd) {
 					}
 					m.setTurnNotice(message)
 				}
+			} else if reading {
+				m.setTransient("(paste canceled)")
 			} else {
 				m.clearPendingPrompt()
 			}
@@ -552,6 +574,10 @@ func (m mainScreen) update(msg tea.Msg) (mainScreen, tea.Cmd) {
 		case "ctrl+shift+v":
 			return m.pasteClipboard()
 		case "enter":
+			if m.paste != nil {
+				m.setClipboardFeedback("(reading clipboard · esc cancels)", "esc")
+				return m, nil
+			}
 			m.clearSelection()
 			return m.handleEnter()
 		case "up":

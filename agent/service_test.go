@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,6 +16,8 @@ import (
 	"time"
 
 	"harness/session"
+
+	"golang.org/x/sys/unix"
 )
 
 func TestRunTurnRespectsSessionCwd(t *testing.T) {
@@ -618,6 +621,39 @@ func TestClearQueueRemovesUnreferencedSnapshots(t *testing.T) {
 	}
 }
 
+// A read-only path fails at open, before storage is in doubt. A sealed
+// copy allows open and boundary checks but rejects the actual append.
+func failSessionWrite(t *testing.T, path string) func() {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fd, err := unix.MemfdCreate("session", unix.MFD_ALLOW_SEALING|unix.MFD_CLOEXEC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := os.NewFile(uintptr(fd), "session")
+	t.Cleanup(func() { f.Close() })
+	if _, err := f.Write(data); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := unix.FcntlInt(f.Fd(), unix.F_ADD_SEALS, unix.F_SEAL_WRITE); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path, path+".saved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(fmt.Sprintf("/proc/self/fd/%d", fd), path); err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		if err := os.Rename(path+".saved", path); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // A settings save used to bypass the worker's block, allowing the next turn
 // to run after a failed model/mode/effort append. Restoring writable storage
 // must not release the guard, since a flush failure can have written the leaf.
@@ -635,9 +671,7 @@ func TestDirectSettingsFailureBlocksEveryExecutionEntry(t *testing.T) {
 			meta, _ := st.Create(t.TempDir(), "settings save guard")
 			svc := NewService(ag)
 			path := filepath.Join(st.Dir, meta.ID+".jsonl")
-			if err := os.Chmod(path, 0400); err != nil {
-				t.Fatal(err)
-			}
+			restore := failSessionWrite(t, path)
 			var err error
 			switch setting {
 			case "model":
@@ -647,7 +681,7 @@ func TestDirectSettingsFailureBlocksEveryExecutionEntry(t *testing.T) {
 			case "effort":
 				_, err = ag.SetSessionReasoningEffort(meta.ID, "high")
 			}
-			os.Chmod(path, 0600)
+			restore()
 			if !errors.Is(err, ErrUnsaved) {
 				t.Fatalf("setting failure: %v", err)
 			}

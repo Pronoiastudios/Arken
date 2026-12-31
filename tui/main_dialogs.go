@@ -139,7 +139,11 @@ func (m mainScreen) saveLabel(label string) (mainScreen, tea.Cmd) {
 		m.setTransient("(label pending)")
 		return m, nil
 	}
-	if !m.svc.IsBusy(m.sessID) {
+	turnID := m.turnID
+	if turnID == "" {
+		turnID = m.svc.ActiveTurnID(m.sessID)
+	}
+	if turnID == "" && !m.svc.IsBusy(m.sessID) {
 		err := m.svc.A.LabelCurrent(m.sessID, label)
 		return m.Update(labelDoneMsg{session: m.sessID, label: label, err: err})
 	}
@@ -147,7 +151,10 @@ func (m mainScreen) saveLabel(label string) (mainScreen, tea.Cmd) {
 	m.setNotice("(label saved when turn finishes)")
 	sessID, ag := m.sessID, m.svc.A
 	return m, func() tea.Msg {
-		return labelDoneMsg{session: sessID, label: label, err: ag.LabelCurrent(sessID, label)}
+		if turnID != "" {
+			return labelDoneMsg{session: sessID, label: label, err: ag.LabelTurn(sessID, turnID, label)}
+		}
+		return labelDoneMsg{session: sessID, label: label, err: ag.LabelEntry(sessID, m.labelTarget, label)}
 	}
 }
 
@@ -171,17 +178,7 @@ func (m mainScreen) permKey(msg tea.KeyPressMsg) (mainScreen, tea.Cmd) {
 	switch msg.String() {
 	case "pgdown", "pgup", "home", "end":
 		rows, page := m.permissionRows()
-		switch msg.String() {
-		case "pgdown":
-			m.perm.offset += page
-		case "pgup":
-			m.perm.offset -= page
-		case "home":
-			m.perm.offset = 0
-		case "end":
-			m.perm.offset = len(rows)
-		}
-		m.perm.offset = min(max(0, m.perm.offset), max(0, len(rows)-page))
+		m.perm.offset = movePickerCursor(msg.String(), m.perm.offset, len(rows)-page+1, page)
 	case "up":
 		m.perm.cursor = (m.perm.cursor + len(m.perm.options()) - 1) % len(m.perm.options())
 	case "down":
@@ -212,6 +209,9 @@ func (m mainScreen) yoloConfirmKey(msg tea.KeyPressMsg) (mainScreen, tea.Cmd) {
 				return m, nil
 			}
 			_, err = m.svc.A.ToggleResearch(m.sessID)
+			if err == nil {
+				m.load()
+			}
 		}
 		if err == nil {
 			err = m.svc.SetYolo(m.sessID, true)
@@ -327,13 +327,15 @@ func (m mainScreen) renameKey(msg tea.KeyPressMsg) (mainScreen, tea.Cmd) {
 	return m, nil
 }
 
-func (m mainScreen) pasteClipboard() (mainScreen, tea.Cmd) {
-	data, err := clipboardImageBytes()
-	if err != nil {
-		if err == errNoClipboardImage {
-			if path := clipboardImagePath(); path != "" {
-				err = m.svc.A.AttachImage(m.sessID, path)
-			}
+func (m mainScreen) finishPaste(msg clipboardResult) (mainScreen, tea.Cmd) {
+	if m.paste == nil || m.paste != msg.read {
+		return m, nil
+	}
+	m.paste = nil
+	if msg.err != nil {
+		err := msg.err
+		if msg.path != "" {
+			err = m.svc.A.AttachImage(m.sessID, msg.path)
 		}
 		// An attachment error can quote arbitrary clipboard text. Only
 		// show the shared, path-free size warning for either input.
@@ -352,7 +354,7 @@ func (m mainScreen) pasteClipboard() (mainScreen, tea.Cmd) {
 	// just copied — so the confirmed name is what the model reads in its
 	// [attached image: name] caption. Enter accepts the default.
 	m.clipNameMode = true
-	m.clipBytes = data
+	m.clipBytes = msg.data
 	m.clipName = defaultClipName()
 	m.setNotice("name this image · enter attach · esc cancel", "enter", "esc")
 	return m, nil

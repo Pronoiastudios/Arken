@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,7 +20,7 @@ func TestBackgroundJobOutputWait(t *testing.T) {
 			t.Fatal(err)
 		}
 		j := &shellJob{
-			info: JobInfo{ID: "job-test", Session: "owner", Status: "running"},
+			info: JobInfo{ID: "job-test", Session: "owner", Status: "running", Started: time.Now()},
 			done: make(chan struct{}),
 		}
 		_, _ = j.buf.Write([]byte("partial\n"))
@@ -29,8 +30,10 @@ func TestBackgroundJobOutputWait(t *testing.T) {
 		const instant = `{"action":"output","job_id":"job-test"}`
 		const bounded = `{"action":"output","job_id":"job-test","wait_seconds":1}`
 		const long = `{"action":"output","job_id":"job-test","wait_seconds":90}`
-		const running = "[job job-test running]\npartial\n"
-		const completed = "[job job-test completed]\npartial\nfinished"
+		running := func(seconds int) string {
+			return fmt.Sprintf("[job job-test running elapsed=%ds next_offset=8 more=false]\npartial\n", seconds)
+		}
+		const completed = "[job job-test completed elapsed=4s next_offset=16 more=false]\npartial\nfinished"
 
 		check := func(ctx context.Context, args string, elapsed time.Duration, want Result) {
 			t.Helper()
@@ -40,8 +43,8 @@ func TestBackgroundJobOutputWait(t *testing.T) {
 				t.Fatalf("%s returned %+v after %v, want %+v after %v", args, res, time.Since(start), want, elapsed)
 			}
 		}
-		check(owner, instant, 0, Result{Content: running})
-		check(owner, bounded, time.Second, Result{Content: running})
+		check(owner, instant, 0, Result{Content: running(0)})
+		check(owner, bounded, time.Second, Result{Content: running(1)})
 		check(WithJobSession(context.Background(), "other"), long, 0,
 			Result{Content: "error: no job job-test in this session", IsError: true})
 
@@ -49,16 +52,19 @@ func TestBackgroundJobOutputWait(t *testing.T) {
 		defer cancel()
 		time.AfterFunc(time.Second, cancel)
 		check(turn, long, time.Second, Result{Content: "error: context canceled", IsError: true})
-		check(owner, instant, 0, Result{Content: running})
+		check(owner, instant, 0, Result{Content: running(2)})
 
 		time.AfterFunc(2*time.Second, func() {
 			m.mu.Lock()
 			defer m.mu.Unlock()
-			j.result = "partial\nfinished"
+			j.buf.Write([]byte("finished"))
+			j.info.finished = time.Now()
 			j.info.Status = "completed"
 			close(j.done)
 		})
 		check(owner, long, 2*time.Second, Result{Content: completed})
+		time.Sleep(3 * time.Second)
+		check(owner, `{"action":"output","job_id":"job-test","offset":8}`, 0, Result{Content: "[job job-test completed elapsed=4s next_offset=16 more=false]\nfinished"})
 		check(owner, long, 0, Result{Content: completed})
 	})
 }
@@ -210,19 +216,59 @@ func TestEmptyProtectedListAllowsConfigButStillUsesSandbox(t *testing.T) {
 	}
 }
 
-func TestJobTruncationAtSplitRune(t *testing.T) {
-	j := &shellJob{info: JobInfo{Status: "running"}}
-	j.buf.Write([]byte(strings.Repeat("a", bashOutputLimit-1) + "\xe2"))
-	j.buf.Write([]byte("\x82\xac"))
+func TestJobLogRollsPastLimit(t *testing.T) {
 	m := NewJobManager()
-	_, live := m.inspect(j)
-	if !utf8.ValidString(live) || !strings.Contains(live, "retention truncated") {
-		t.Fatal("broken live output or missing retention notice")
+	j := &shellJob{info: JobInfo{ID: "test", Status: "running", Started: time.Now()}}
+	m.jobs["test"] = j
+	j.buf.Write([]byte(strings.Repeat("a", bashOutputLimit-1) + "\xe2"))
+	// Poll while the last character spans two writes and the ring boundary.
+	_, live, _ := m.Inspect("test")
+	if !utf8.ValidString(live) || strings.Contains(live, "�") {
+		t.Fatal("returned an unfinished rune")
 	}
-	j.info.Status = "completed"
-	j.result, _ = bashResult(context.Background(), context.Background(), 0, &j.buf, nil)
-	_, final := m.inspect(j)
-	if !utf8.ValidString(final) || strings.Count(final, "[output") != 1 || !strings.Contains(final, "[bash exit=0 truncated=true]") {
-		t.Fatal("completed output split a rune or repeated the truncation warning")
+	j.buf.Write([]byte("\x82\xac\nfinal diagnostic\n"))
+	_, live, _ = m.Inspect("test")
+	if !utf8.ValidString(live) || !strings.Contains(live, "retention truncated") || !strings.HasSuffix(live, "€\nfinal diagnostic\n") {
+		t.Fatal("lost the newest live output or the retention notice")
+	}
+	j.info.Status = "failed"
+	j.exitCode = 7
+	out, err := m.Run(context.Background(), json.RawMessage(`{"action":"output","job_id":"test","tail_lines":1}`))
+	if err != nil || strings.Contains(out, "€") || !strings.HasSuffix(out, "final diagnostic\n[bash exit=7 truncated=true]") {
+		t.Fatalf("failed job lost tail or exit code: %q, %v", out, err)
+	}
+	out, err = m.Run(context.Background(), json.RawMessage(`{"action":"output","job_id":"test","offset":0}`))
+	if err != nil || !strings.Contains(out, "resuming at 20]") || !strings.Contains(out, "more=true") {
+		t.Fatalf("missing gap or paging notice: %.200s, %v", out, err)
+	}
+}
+
+func TestJobOutputPaging(t *testing.T) {
+	m := NewJobManager()
+	j := &shellJob{info: JobInfo{ID: "test", Status: "running", Started: time.Now()}}
+	m.jobs["test"] = j
+	get := func(options string) string {
+		t.Helper()
+		out, err := m.Run(context.Background(), json.RawMessage(`{"action":"output","job_id":"test",`+options+`}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	prefix := strings.Repeat("x", 16383)
+	j.buf.Write([]byte(prefix + "€\nlast\n\nend"))
+	first := get(`"offset":0`)
+	if !strings.HasSuffix(first, "\n"+prefix) || !strings.Contains(first, "next_offset=16383 more=true") {
+		t.Fatalf("split character at page boundary: %.100s", first)
+	}
+	second := get(`"offset":16383`)
+	if !strings.HasSuffix(second, "\n€\nlast\n\nend") || !strings.Contains(second, "next_offset=16396 more=false") {
+		t.Fatalf("missing continuation: %q", second)
+	}
+	if out := get(`"offset":16396`); strings.Contains(out, "\n") {
+		t.Fatalf("empty poll repeated output: %q", out)
+	}
+	if out := get(`"tail_lines":2`); !strings.HasSuffix(out, "]\n\nend") {
+		t.Fatalf("tail lost empty or unfinished line: %q", out)
 	}
 }

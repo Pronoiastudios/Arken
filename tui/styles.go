@@ -32,7 +32,11 @@ var (
 	// cold slate blue-grey. Passive metadata such as the per-turn token line
 	// stays warm dim, so the actionable system voice reads apart without
 	// competing with accent blue, amber, identity pink, or green.
-	notice = lipgloss.NewStyle().Foreground(lipgloss.Color("#8b93b8"))
+	notice     = lipgloss.NewStyle().Foreground(lipgloss.Color("#8b93b8"))
+	popupFrame = lipgloss.NewStyle().
+			Border(lipgloss.RoundedBorder()).
+			BorderForeground(notice.GetForeground()).
+			Padding(0, 1)
 	// Branch roles retain their own ink; the arrow follows their indentation.
 	branchQuery     = lipgloss.NewStyle().Foreground(lipgloss.Color("#fff44f")).Bold(true)
 	branchReply     = lipgloss.NewStyle().Foreground(lipgloss.Color("#ff85c8"))

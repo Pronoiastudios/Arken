@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"encoding/base64"
 	"fmt"
 	"harness/agent"
@@ -100,7 +101,7 @@ func TestInputAuditClipboardImageUsesWayland(t *testing.T) {
 	t.Setenv("ARKEN_CLIPBOARD_FIXTURE", fixture)
 	os.WriteFile(filepath.Join(bin, "wl-paste"), []byte("#!/bin/sh\ncat \"$ARKEN_CLIPBOARD_FIXTURE\"\n"), 0700)
 	os.WriteFile(filepath.Join(bin, "xclip"), []byte("#!/bin/sh\nexit 1\n"), 0700)
-	got, err := clipboardImageBytes()
+	got, err := clipboardImageBytes(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}

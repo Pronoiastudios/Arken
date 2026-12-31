@@ -325,7 +325,7 @@ func clipFooterRight(value string, width int) string {
 
 func (m mainScreen) spendText() string {
 	total := dimmer.Render(formatCost(m.cost))
-	if m.lastTurnEntries == nil {
+	if m.streaming || m.lastTurnEntries == nil {
 		return total
 	}
 	turn := green.Render(formatCost(m.lastTurnCost.Total))

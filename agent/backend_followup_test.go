@@ -30,8 +30,19 @@ func TestCorruptCompactionStopsProviderRequests(t *testing.T) {
 	if _, err := a.CompactNow(context.Background(), tr.Header.ID); err == nil {
 		t.Fatal("compacted corrupt context")
 	}
+	paste := writeTestPNG(t, t.TempDir())
+	info, err := os.Stat(paste)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.AttachStagedImage(tr.Header.ID, paste, info); err != nil {
+		t.Fatal(err)
+	}
 	if err := a.RunTurn(context.Background(), tr.Header.ID, "continue"); err == nil {
 		t.Fatal("sent corrupt context")
+	}
+	if got := a.PendingImages(tr.Header.ID); len(got) != 1 || got[0] != paste || checkImage(paste) != nil {
+		t.Fatalf("refusal lost the pending paste: %v", got)
 	}
 	if len(reqs) != 0 {
 		t.Fatal("provider called with silently narrowed context")
@@ -157,7 +168,7 @@ func TestFailedSummaryAndAccountingErrorsBothSurvive(t *testing.T) {
 			tr := seedHistory(t, st, 100)
 			sessionPath = filepath.Join(st.Dir, tr.Header.ID+".jsonl")
 			_, err := a.CompactNow(context.Background(), tr.Header.ID)
-			if !errors.Is(err, ErrUnsaved) || !strings.Contains(err.Error(), "fixture summary failure") {
+			if errors.Is(err, ErrUnsaved) || !strings.Contains(err.Error(), "could not save provider accounting") || !strings.Contains(err.Error(), "fixture summary failure") {
 				t.Fatalf("lost provider or storage error: %v", err)
 			}
 		})

@@ -239,6 +239,10 @@ func main() {
 	if cfg.InstructionsFile != "" {
 		promptSource += " + instructions_file"
 	}
+	keyCommand := "  :key"
+	if cfg.CredentialSocket != "" {
+		keyCommand = ""
+	}
 	fmt.Printf(`Arken
   model    %s @ %s
 	  temp     %s | cache OpenRouter automatic | searxng %s
@@ -246,14 +250,14 @@ func main() {
   compact  %s
   mode     discuss (piped input)
   tools    %s
-  commands :new  :sessions  :title <name>  :img <path>  :imgs  :discuss  :compact  :tokens  :yolo  :key  :last  :q
+  commands :new  :sessions  :title <name>  :img <path>  :imgs  :discuss  :compact  :tokens  :yolo%s  :last  :q
 `,
 		cfg.DefaultModel, cfg.BaseURL,
 		tempLine, searxng,
 		promptSource,
 		cfg.MaskedKey(),
 		compactLine,
-		strings.Join(toolNames, ", "),
+		strings.Join(toolNames, ", "), keyCommand,
 	)
 
 	var sessID string
@@ -280,6 +284,7 @@ func main() {
 	// another goroutine. Keep stdin reading off the execution goroutine, so
 	// termination can settle work and exit even with the pipe still open.
 	awaitingKey := false
+	refusedKey := false
 	lines := make(chan string)
 	go func() {
 		defer close(lines)
@@ -327,6 +332,17 @@ func main() {
 			return
 		}
 		line := strings.TrimSpace(inputLine)
+		if refusedKey {
+			refusedKey = false
+			// A batch prepared for direct key rotation may contain a
+			// credential on this line. Never submit it as a prompt.
+			if !strings.HasPrefix(line, ":") {
+				if line != "" {
+					fmt.Fprintln(errOut, "Skipped possible replacement key.")
+				}
+				continue
+			}
+		}
 		if awaitingKey {
 			awaitingKey = false
 			if line == "" {
@@ -387,12 +403,12 @@ func main() {
 			}
 			fmt.Printf("session tokens: input %d (reported cache hits %d) + cache writes %d | output %d | %s\n",
 				t.FreshInput+t.CacheRead, t.CacheRead, t.CacheWrite, t.Output, cache.String())
-		case strings.HasPrefix(line, ":title"):
+		case line == ":title" || strings.HasPrefix(line, ":title "):
 			if sessID == "" {
 				fmt.Println("(no active session yet)")
 				continue
 			}
-			name := strings.TrimSpace(strings.TrimPrefix(line, ":title"))
+			name := session.TruncateTitle(strings.TrimPrefix(line, ":title"))
 			if name == "" {
 				fmt.Println("usage: :title <name>")
 				continue
@@ -405,8 +421,8 @@ func main() {
 		case line == ":key":
 			if cfg.CredentialSocket != "" {
 				fmt.Fprintln(errOut, config.ServiceKeyNotice)
-				exitCode = 1
-				return
+				refusedKey = true
+				continue
 			}
 			fmt.Printf("current key %s\n", cfg.MaskedKey())
 			awaitingKey = true
@@ -480,7 +496,7 @@ func main() {
 				fmt.Println("(no assistant reply yet)")
 			}
 		case strings.HasPrefix(line, ":"):
-			fmt.Println("unknown command; try :new :sessions :title :img :discuss :compact :yolo :key :last :q")
+			fmt.Printf("unknown command; try :new :sessions :title :img :discuss :compact :yolo%s :last :q\n", keyCommand)
 		default:
 			var err error
 			sessID, err = ag.EnsureSession(sessID, line)

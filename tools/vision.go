@@ -5,12 +5,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
+
+	_ "golang.org/x/image/webp"
 )
 
 const MaxImageBytes = 5 << 20
@@ -54,7 +60,7 @@ func VisionTool() Tool {
 
 // Every image read, including old transcript references, uses the same floor
 // and bounded payload validation as a new attachment.
-func ReadImage(path string) ([]byte, error) {
+func openImage(path string) (*os.File, error) {
 	// Resolve legacy relative references before applying the tool floor: the
 	// file read and the check must not use different working directories.
 	path, err := filepath.Abs(path)
@@ -78,14 +84,40 @@ func ReadImage(path string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
 	info, err = f.Stat()
 	if err != nil {
+		f.Close()
 		return nil, err
 	}
 	if !info.Mode().IsRegular() {
+		f.Close()
 		return nil, fmt.Errorf("%s is not a regular image file", path)
 	}
+	if info.Size() > maxImageBytes {
+		f.Close()
+		return nil, fmt.Errorf("%s: %w", path, ErrImageTooLarge)
+	}
+	return f, nil
+}
+
+// ImageDimensions reads just the header through the same path and size
+// checks as replay. Budgeting never needs to decode pixels.
+func ImageDimensions(path string) (int, int, error) {
+	f, err := openImage(path)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer f.Close()
+	cfg, _, err := image.DecodeConfig(io.LimitReader(f, maxImageBytes))
+	return cfg.Width, cfg.Height, err
+}
+
+func ReadImage(path string) ([]byte, error) {
+	f, err := openImage(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
 	data, err := io.ReadAll(io.LimitReader(f, maxImageBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("could not read image %s: %w", path, err)
